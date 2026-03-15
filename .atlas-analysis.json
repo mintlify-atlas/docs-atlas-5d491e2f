@@ -1,0 +1,121 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Yoyo Lang",
+  "projectDescription": "An embeddable, JIT-compiled, memory-safe scripting language for C++20 with a borrow checker and dual LLVM/YVM backend.",
+  "theme": "aspen",
+  "primaryColor": "#6C3AE8",
+  "lightColor": "#8F64F0",
+  "darkColor": "#4A1FCC",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "building"
+            ]
+          },
+          {
+            "group": "Language Guide",
+            "pages": [
+              "language/syntax",
+              "language/types",
+              "language/functions",
+              "language/structs-and-enums",
+              "language/generics",
+              "language/memory-model",
+              "language/interfaces",
+              "language/modules",
+              "language/macros"
+            ]
+          },
+          {
+            "group": "Embedding Guide",
+            "pages": [
+              "embedding/overview",
+              "embedding/engine-setup",
+              "embedding/app-modules",
+              "embedding/calling-functions",
+              "embedding/backends"
+            ]
+          },
+          {
+            "group": "Examples",
+            "pages": [
+              "examples/hello-world",
+              "examples/linked-list",
+              "examples/tic-tac-toe"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core API",
+            "pages": [
+              "api/engine",
+              "api/module",
+              "api/app-module",
+              "api/runtime",
+              "api/fiber",
+              "api/result"
+            ]
+          },
+          {
+            "group": "Backends",
+            "pages": [
+              "api/llvm-engine",
+              "api/yvm-engine"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "JIT compilation via LLVM and a custom YVM bytecode VM",
+    "Borrow checker for memory safety without a garbage collector (or with optional BDW-GC)",
+    "Static typing with type inference",
+    "Generics and interfaces (trait-like polymorphism)",
+    "Embeddable C++20 library with a clean host API",
+    "Coroutine-based async runtime with fibers",
+    "Operator overloading",
+    "Optional types, result types, and union types",
+    "C interop via CImport",
+    "String interpolation"
+  ],
+  "publicApiSurface": [
+    "Yoyo::Engine",
+    "Yoyo::LLVMEngine",
+    "Yoyo::YVMEngine",
+    "Yoyo::ModuleBase",
+    "Yoyo::LLVMAppModule",
+    "Yoyo::YVMAppModule",
+    "Yoyo::Runtime",
+    "Yoyo::Fiber",
+    "Yoyo::Type",
+    "Yoyo::FunctionSignature",
+    "Yoyo::Result (enum)",
+    "LLVMEngine::addModule()",
+    "LLVMEngine::compile()",
+    "LLVMEngine::prepareForExecution()",
+    "LLVMEngine::addAppModule()",
+    "YVMEngine::addModule()",
+    "YVMEngine::compile()",
+    "YVMEngine::prepareForExecution()",
+    "YVMEngine::addAppModule()",
+    "YVMEngine::findFunction()",
+    "YVMEngine::createFiber()",
+    "AppModule::addFunction()",
+    "AppModule::addEnum()",
+    "AppModule::addClass()",
+    "Engine::execute()",
+    "Engine::sleep()"
+  ]
+}
