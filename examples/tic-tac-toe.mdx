@@ -1,0 +1,262 @@
+---
+title: 'Tic-tac-toe game'
+description: 'A complete tic-tac-toe game demonstrating enums, structs, and optionals'
+---
+
+This example implements a full interactive tic-tac-toe game entirely in Yoyo. It shows enum definitions, static arrays, struct methods, optional return types, string interpolation, and the main game loop — all in under 90 lines.
+
+## Enum definition
+
+```yoyo
+Player: enum = { X, O, None }
+```
+
+Enums are declared with the `enum` keyword and a brace-delimited variant list. Variants are accessed via the `::` namespace operator: `Player::X`, `Player::O`, `Player::None`. Enum values support equality comparison with `==`.
+
+## Helper functions
+
+```yoyo
+player_text: fn (p: &[Player; 9], alt: i32) -> str = {
+    if (*(*p)[alt] == Player::X) 
+        return "X";
+    else if (*(*p)[alt] == Player::O)
+        return "O";
+    return "${alt}";
+}
+cycle: fn (p: Player) -> Player = {
+    if (p == Player::X) 
+        return Player::O;
+    else if (p == Player::O)
+        return Player::X;
+    return p;
+}
+```
+
+`player_text` receives a reference to a static array `&[Player; 9]` and an index, and returns a display string for that cell — either `"X"`, `"O"`, or the cell number itself when unoccupied. `"${alt}"` interpolates the integer index directly into the string.
+
+`cycle` rotates the active player: `X → O → X`. Because `Player::None` is neither `X` nor `O`, passing it returns `None` unchanged, which is used as a guard value.
+
+<Note>
+  `[Player; 9]` is a **static array** — a fixed-size array of 9 `Player` values allocated inline (no heap allocation). The size is part of the type.
+</Note>
+
+## The `Game` struct
+
+### Fields and the static constructor
+
+```yoyo
+Game: struct = {
+    data: [Player; 9],
+    player: Player,
+    new: fn -> Game = {
+        return Game{ 
+            .data = [
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None
+            ],
+            .player = Player::X
+        };
+    }
+```
+
+`Game` holds the 9-cell board as a static array field `data: [Player; 9]` and tracks whose turn it is in `player: Player`.
+
+`new: fn -> Game` is a *static method* (no `&this` parameter) that acts as a constructor. It returns a fully initialised `Game` with every cell set to `Player::None` and `Player::X` going first. Callers write `Game::new()`.
+
+### Rendering the board
+
+```yoyo
+    render: fn (&this) = {
+        intermediate := "───┼───┼───";
+        row1 := " ${player_text(&this.data, 0)} │ ${player_text(&this.data, 1)} │ ${player_text(&this.data, 2)} ";
+        row2 := " ${player_text(&this.data, 3)} │ ${player_text(&this.data, 4)} │ ${player_text(&this.data, 5)} ";
+        row3 := " ${player_text(&this.data, 6)} │ ${player_text(&this.data, 7)} │ ${player_text(&this.data, 8)} ";
+        row1.test::print();
+        intermediate.test::print();
+        row2.test::print();
+        intermediate.test::print();
+        row3.test::print();
+    }
+```
+
+`render` builds each row using string interpolation — `${player_text(&this.data, n)}` calls the free function inline inside the string literal — then prints each row. `test::print()` is called as a *method* on the string via UFCS (uniform function call syntax): `row1.test::print()` is equivalent to `test::print(row1)`.
+
+Type-inferred local variables use `:=` (e.g. `intermediate := "───┼───┼───"`), where the type is deduced from the right-hand side.
+
+### Taking a turn
+
+```yoyo
+    play: fn (&mut this) = {
+        "${this.player}'s turn: ".test::print();
+        idx: mut u32 = 10;
+        while (idx > 9 && *this.data[idx] != Player::None) {
+            idx = test::read_uint();
+        }
+        *this.data[idx] = this.player;
+        this.player = this.player.cycle();
+    }
+```
+
+`play` prompts the current player for a cell index and validates the input: the loop keeps asking until the index is in range (`<= 9`) and the chosen cell is empty (`Player::None`). The assignment `*this.data[idx] = this.player` writes through the mutable index operator — the `*` dereferences the cell reference returned by indexing into the static array. `cycle` is called as a method on the enum value via UFCS.
+
+### Checking for a winner
+
+```yoyo
+    check_winner: fn (&this) -> Player? = {
+        //horizontal winner
+        if (*this.data[0] == *this.data[1] && *this.data[1] == *this.data[2])
+            return *this.data[0];
+        if (*this.data[3] == *this.data[4] && *this.data[4] == *this.data[5])
+            return *this.data[3];
+        if (*this.data[6] == *this.data[7] && *this.data[7] == *this.data[8])
+            return *this.data[6];
+
+        //vertical winner
+        if (*this.data[0] == *this.data[3] && *this.data[3] == *this.data[6])
+            return *this.data[0];
+        if (*this.data[1] == *this.data[4] && *this.data[4] == *this.data[7])
+            return *this.data[1];
+        if (*this.data[2] == *this.data[5] && *this.data[5] == *this.data[8])
+            return *this.data[2];
+        
+        //diagonal winner
+        if (*this.data[0] == *this.data[4] && *this.data[4] == *this.data[5])
+            return *this.data[0];
+        if (*this.data[2] == *this.data[4] && *this.data[4] == *this.data[6])
+            return *this.data[2];
+        return null;
+    }
+}
+```
+
+`check_winner` returns `Player?` — an optional `Player`. It checks all eight winning lines (three rows, three columns, two diagonals). If a complete matching line is found it returns the winning player; if no winner exists yet it returns `null`.
+
+The caller unpacks this optional with the `if |winner| (expr)` pattern:
+
+```yoyo
+if |winner| (game.check_winner()) {
+    // winner is Player, guaranteed non-null
+}
+```
+
+This is the standard Yoyo idiom for optional extraction. There is no separate `unwrap` or `?` chaining operator — the binding form handles both the null check and the binding in one construct.
+
+## The game loop
+
+```yoyo
+main: fn = {
+    game: mut = Game::new();
+    game.render();
+    while (true) {
+        game.play();
+        game.render();
+        if |winner| (game.check_winner()) {
+            if (winner != Player::None) {
+                "${winner} won".test::print();
+                break;
+            }
+        }
+    }
+}
+```
+
+The game loop is straightforward:
+1. Initialise with `Game::new()` and render the empty board.
+2. On each iteration, take a turn, re-render, then check for a winner.
+3. If `check_winner()` returns a non-null value that is not `Player::None`, print the winner and `break` out of the loop.
+
+`game: mut = Game::new()` declares `game` as a mutable variable with its type inferred from `Game::new()`. The `mut` keyword is required to call methods that take `&mut this`.
+
+## Complete source
+
+```yoyo tic_tac_toe.yoyo
+Player: enum = { X, O, None }
+player_text: fn (p: &[Player; 9], alt: i32) -> str = {
+    if (*(*p)[alt] == Player::X) 
+        return "X";
+    else if (*(*p)[alt] == Player::O)
+        return "O";
+    return "${alt}";
+}
+cycle: fn (p: Player) -> Player = {
+    if (p == Player::X) 
+        return Player::O;
+    else if (p == Player::O)
+        return Player::X;
+    return p;
+}
+Game: struct = {
+    data: [Player; 9],
+    player: Player,
+    render: fn (&this) = {
+        intermediate := "───┼───┼───";
+        row1 := " ${player_text(&this.data, 0)} │ ${player_text(&this.data, 1)} │ ${player_text(&this.data, 2)} ";
+        row2 := " ${player_text(&this.data, 3)} │ ${player_text(&this.data, 4)} │ ${player_text(&this.data, 5)} ";
+        row3 := " ${player_text(&this.data, 6)} │ ${player_text(&this.data, 7)} │ ${player_text(&this.data, 8)} ";
+        row1.test::print();
+        intermediate.test::print();
+        row2.test::print();
+        intermediate.test::print();
+        row3.test::print();
+    }
+    new: fn -> Game = {
+        return Game{ 
+            .data = [
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None
+            ],
+            .player = Player::X
+        };
+    }
+    play: fn (&mut this) = {
+        "${this.player}'s turn: ".test::print();
+        idx: mut u32 = 10;
+        while (idx > 9 && *this.data[idx] != Player::None) {
+            idx = test::read_uint();
+        }
+        *this.data[idx] = this.player;
+        this.player = this.player.cycle();
+    }
+    check_winner: fn (&this) -> Player? = {
+        //horizontal winner
+        if (*this.data[0] == *this.data[1] && *this.data[1] == *this.data[2])
+            return *this.data[0];
+        if (*this.data[3] == *this.data[4] && *this.data[4] == *this.data[5])
+            return *this.data[3];
+        if (*this.data[6] == *this.data[7] && *this.data[7] == *this.data[8])
+            return *this.data[6];
+
+        //vertical winner
+        if (*this.data[0] == *this.data[3] && *this.data[3] == *this.data[6])
+            return *this.data[0];
+        if (*this.data[1] == *this.data[4] && *this.data[4] == *this.data[7])
+            return *this.data[1];
+        if (*this.data[2] == *this.data[5] && *this.data[5] == *this.data[8])
+            return *this.data[2];
+        
+        //diagonal winner
+        if (*this.data[0] == *this.data[4] && *this.data[4] == *this.data[5])
+            return *this.data[0];
+        if (*this.data[2] == *this.data[4] && *this.data[4] == *this.data[6])
+            return *this.data[2];
+        return null;
+    }
+}
+
+main: fn = {
+    game: mut = Game::new();
+    game.render();
+    while (true) {
+        game.play();
+        game.render();
+        if |winner| (game.check_winner()) {
+            if (winner != Player::None) {
+                "${winner} won".test::print();
+                break;
+            }
+        }
+    }
+}
+```

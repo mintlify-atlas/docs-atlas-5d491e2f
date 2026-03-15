@@ -1,0 +1,180 @@
+---
+title: 'Memory model'
+description: 'Ownership, borrowing, and memory safety in Yoyo'
+---
+
+Yoyo is memory-safe by construction. The language combines two complementary mechanisms: a borrow checker for stack-allocated and reference-typed values, and a garbage collector (BDW-GC) for heap-allocated values.
+
+## Ownership
+
+Every value in Yoyo has exactly one owner. When that owner goes out of scope, the value is dropped (destructors are called and memory is freed). Assignment moves ownership — the original variable is no longer usable after a move.
+
+```yoyo
+a := MyStruct{ .x = 10 };
+b := a;  // a is moved into b; a is no longer valid
+```
+
+The compiler emits a `DropInstruction` at the end of each scope for every owned value that has not been moved out. You do not write destructors manually for ordinary stack values.
+
+## Immutable references (`&T`)
+
+A borrow does not transfer ownership. You can create as many simultaneous immutable borrows as you like:
+
+```yoyo
+val: i32 = 42;
+ref1: &i32 = &val;
+ref2: &i32 = &val;  // fine — multiple immutable borrows are allowed
+```
+
+An immutable borrow prevents mutation of `val` for as long as the borrow is live.
+
+## Mutable references (`&mut T`)
+
+A mutable borrow allows mutation through the reference but requires exclusive access:
+
+```yoyo
+val: mut i32 = 42;
+ref1: &mut i32 = &mut val;
+*ref1 = 99;  // modifies val through the reference
+```
+
+While a mutable borrow is live, no other borrows (mutable or immutable) of the same value may exist.
+
+```yoyo
+// These two functions demonstrate mutable and immutable receiver borrows:
+render: fn (&this) = { /* read-only */ }
+play: fn (&mut this) = { /* can modify fields */ }
+```
+
+## The borrow checker
+
+Yoyo's borrow checker performs a domain-based analysis at compile time. It builds a control-flow graph (CFG) of each function, annotates every value with a lifetime domain, and checks that:
+
+- No reference outlives the value it points to (no dangling references)
+- A moved value is never used after the move (use-after-move)
+- Mutable and immutable borrows do not coexist (aliasing rules)
+- Values are not dropped twice
+
+The analysis is flow-sensitive and tracks values through branches and loops.
+
+<Note>
+The borrow checker operates at the IR level using a points-to analysis and domain constraint solving. Errors are reported with the source location of the problematic borrow or move.
+</Note>
+
+### What is a domain?
+
+A domain is an abstract name for the region of execution during which a reference is valid. Every reference type carries a domain, and the borrow checker ensures that:
+
+- A reference's domain is a subset of its referent's domain (it cannot outlive what it points to)
+- Domain constraints are propagated through assignments and function calls
+- At merge points (end of `if`/`while` branches), domain phi nodes reconcile possible domain values
+
+As a user you do not write domains explicitly — they are inferred automatically.
+
+## GC references (`^T`)
+
+For data that needs to live beyond a single stack frame or form cyclic structures, Yoyo provides GC references. These are heap allocations tracked by the Boehm-Demers-Weiser (BDW) garbage collector:
+
+```yoyo
+// Allocate a GC-managed node:
+last.next = gcnew Node::<T>{ .data = value, .next = null };
+
+// GC reference to a primitive:
+b: i32 = 10;
+a: ^i32 = gcnew b;
+```
+
+GC references are not subject to the exclusive-ownership borrow rules — they are reference-counted by the GC and freed when unreachable. This enables recursive and cyclic structures:
+
+```yoyo
+// From linked_list.yoyo — each node holds a GC reference to the next:
+Node: struct::<T> = {
+    data: T,
+    next: (^Node::<T>)?    // optional GC reference to next node
+}
+```
+
+<Warning>
+Passing two mutable GC references that alias the same object to a function expecting `&mut T` will panic at runtime, because the GC runtime detects the aliasing. This is intentional — it preserves safety while allowing flexibility.
+</Warning>
+
+## Optional and result types for safe null handling
+
+Yoyo does not have nullable pointers. Instead, the absence of a value is represented with the optional type `T?`, which must be explicitly unwrapped before use:
+
+```yoyo
+// From tic_tac_toe.yoyo:
+check_winner: fn (&this) -> Player? = {
+    // returns null when no winner
+    return null;
+}
+
+main: fn = {
+    if |winner| (game.check_winner()) {
+        // winner: Player is only accessible here
+        if (winner != Player::None) { /* ... */ }
+    }
+}
+```
+
+The `null` literal is only valid for optional types. Attempting to use a `T?` as a `T` without unwrapping is a compile-time type error.
+
+## View types
+
+`view` and `mut_view` are special non-owning types used in certain internal contexts (for example, the result of dereferencing a reference in the borrow checker's type model). They represent a non-owning window into a value and are part of the borrow checker's internal representation rather than a user-facing feature you typically write directly.
+
+## Scope and drop order
+
+Values are dropped in reverse declaration order at the end of the block in which they were declared:
+
+```yoyo
+main: fn = {
+    a := make_thing();   // created first
+    b := make_thing();   // created second
+    // b is dropped first, then a
+}
+```
+
+Early returns and `break`/`continue` trigger drops for all values that are live at that point.
+
+## Summary: which mechanism to choose
+
+| Scenario | Mechanism |
+|----------|-----------|
+| Short-lived value, known scope | Owned stack value |
+| Temporary read-only access | `&T` immutable borrow |
+| Temporary write access | `&mut T` mutable borrow |
+| Long-lived / shared / cyclic data | `^T` GC reference via `gcnew` |
+| Absent value | `T?` optional with `null` |
+| Fallible operations | `T!E` result with `.try` |
+
+## Example: linked list
+
+From `linked_list.yoyo`, the GC-backed linked list demonstrates `^T` references, optionals, and the `gcnew` expression working together:
+
+```yoyo
+Node: struct::<T> = {
+    data: T,
+    next: (^Node::<T>)?    // null or GC ref to next node
+}
+
+LinkedList: struct::<T> = {
+    first: (^Node::<T>)?,
+
+    append: fn (&mut this, value: T) = {
+        if |val| (this.first) {
+            last: mut = val;
+            should_loop: mut = true;
+            while (should_loop) {
+                if |nxt| (last.next) last = nxt;
+                else should_loop = false;
+            }
+            last.next = gcnew Node::<T>{ .data = value, .next = null };
+        } else {
+            this.first = gcnew Node::<T>{ .data = value, .next = null };
+        }
+    }
+}
+```
+
+The `(^Node::<T>)?` type means "an optional GC reference to a `Node::<T>`". Each call to `gcnew` allocates a new node on the GC heap. When all references to a node are lost, the GC collects it automatically.

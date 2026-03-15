@@ -1,80 +1,144 @@
 ---
 title: "Quickstart"
-description: "Start building awesome documentation in minutes"
+description: "Embed Yoyo in a C++ project and run your first script"
 ---
 
-## Get started in three steps
+<Note>
+  Yoyo requires a C++20-capable compiler (GCC 12+, Clang 16+, or MSVC 19.29+) and the [Meson](https://mesonbuild.com) build system.
+</Note>
 
-Get your documentation site running locally and make your first customization.
+<Steps>
+  <Step title="Clone the repository">
+    Clone Yoyo with all submodules. The `--recurse-submodules` flag is required to pull the `yoyo-vm` and `minicoro` submodules.
 
-### Step 1: Set up your local environment
+    ```bash
+    git clone --recurse-submodules https://github.com/git-i/yoyo-lang.git
+    cd yoyo-lang
+    ```
+  </Step>
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+  <Step title="Install dependencies">
+    Install the required system libraries. The YVM backend (default) needs BDW-GC and libffi.
 
-### Step 2: Deploy your changes
+    <Tabs>
+      <Tab title="Ubuntu / Debian">
+        ```bash
+        sudo apt install libgc-dev libffi-dev ninja-build meson
+        ```
+      </Tab>
+      <Tab title="Arch Linux">
+        ```bash
+        sudo pacman -S gc libffi ninja meson
+        ```
+      </Tab>
+      <Tab title="macOS (Homebrew)">
+        ```bash
+        brew install bdw-gc libffi ninja meson
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+  <Step title="Build the library">
+    Configure and build with Meson using the YVM backend:
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+    ```bash
+    meson setup builddir -Dexecutor=yvm
+    meson compile -C builddir
+    ```
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    This produces `builddir/libyoyo.a` (or `.so` for shared builds).
+  </Step>
 
-### Step 3: Go live
+  <Step title="Write a C++ host program">
+    Create a `main.cpp` file that embeds Yoyo:
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```cpp main.cpp
+    #include <cstdio>
+    #include <string_view>
+    #include "yoyo/yvm/yvm_engine.h"
 
-## Next steps
+    // A native function we expose to Yoyo scripts
+    void host_print(void* str_val) {
+        std::string_view sv = Yoyo::Engine::viewString(str_val);
+        printf("%.*s\n", static_cast<int>(sv.size()), sv.data());
+    }
 
-Now that you have your docs running, explore these key features:
+    static constexpr const char* SCRIPT = R"(
+    app: module = APP
+
+    main: fn = {
+        name: str = "World";
+        app::print(&"Hello, ${name}!");
+    }
+    )";
+
+    int main() {
+        Yoyo::YVMEngine engine;
+
+        // Create an app module named "app" — matches `app: module = APP` in the script
+        auto* app = engine.addAppModule("app");
+
+        // Register the host_print function with Yoyo type signature "(&str) -> void"
+        auto result = app->addFunction("(&str) -> void", host_print, "print");
+        if (result != Yoyo::Result::Success) {
+            fprintf(stderr, "Failed to register print function\n");
+            return 1;
+        }
+
+        // Add and compile the script module
+        engine.addModule("main", SCRIPT);
+        if (!engine.compile()) {
+            fprintf(stderr, "Compilation failed\n");
+            return 1;
+        }
+
+        engine.prepareForExecution();
+        engine.execute();
+        return 0;
+    }
+    ```
+
+    Key points:
+    - `app: module = APP` in the script connects to the `"app"` app module created with `addAppModule`.
+    - Yoyo passes `&str` as a `void*`. Use `Engine::viewString()` to read it as a `std::string_view`.
+    - `engine.compile()` returns `false` on error (YVM backend). Check it before calling `prepareForExecution()`.
+  </Step>
+
+  <Step title="Build and run your program">
+    Link against Yoyo and run:
+
+    ```bash
+    g++ -std=c++20 -Iyoyo-lang/include -Lyoyo-lang/builddir \
+        main.cpp -lyoyo -lgc -lffi -o hello_yoyo
+    ./hello_yoyo
+    ```
+
+    Expected output:
+
+    ```
+    Hello, World!
+    ```
+
+    <Tip>
+      When using Meson for your own project, use the `yoyo_dep` dependency object from the subproject instead of manual `-I` and `-L` flags. See [Building from source](/building) for subproject integration.
+    </Tip>
+  </Step>
+</Steps>
+
+## What's next?
 
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Language guide" icon="book" href="/language/syntax">
+    Learn Yoyo's syntax, type system, and memory model.
+  </Card>
+  <Card title="Embedding guide" icon="puzzle-piece" href="/embedding/overview">
+    Expose more C++ APIs and manage the engine lifecycle.
+  </Card>
+  <Card title="Examples" icon="code" href="/examples/hello-world">
+    Browse complete working examples including generics and iterators.
+  </Card>
+  <Card title="API reference" icon="terminal" href="/api/engine">
+    Full reference for the C++ engine and module API.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

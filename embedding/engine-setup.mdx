@@ -1,0 +1,291 @@
+---
+title: "Engine setup"
+description: "Creating and configuring the Yoyo engine"
+---
+
+This page walks through the complete setup sequence: creating the engine, registering modules, compiling, and executing.
+
+## 1. Include the header
+
+Pick the backend you want and include its header. Both engines derive from the same `Yoyo::Engine` base class.
+
+<Tabs>
+  <Tab title="YVM">
+    ```cpp
+    #include <yoyo/yvm/yvm_engine.h>
+    #include <yoyo/yvm/app_module.h>
+    ```
+  </Tab>
+  <Tab title="LLVM">
+    ```cpp
+    #include <yoyo/llvm/llvm_engine.h>
+    #include <yoyo/llvm/app_module.h>
+    ```
+  </Tab>
+</Tabs>
+
+## 2. Create the engine
+
+<Tabs>
+  <Tab title="YVM">
+    ```cpp
+    Yoyo::YVMEngine engine;
+    ```
+
+    `YVMEngine` has a default constructor. The destructor cleans up all loaded native libraries.
+  </Tab>
+  <Tab title="LLVM">
+    ```cpp
+    Yoyo::LLVMEngine engine;
+    ```
+
+    `LLVMEngine` creates an `llvm::orc::ThreadSafeContext` and initialises `llvm::orc::LLJIT` internally.
+  </Tab>
+</Tabs>
+
+## 3. Add app modules
+
+App modules expose C++ functions to Yoyo scripts. Call `addAppModule` before loading any script modules, and register your host functions on the returned pointer.
+
+<Tabs>
+  <Tab title="YVM">
+    ```cpp
+    Yoyo::YVMAppModule* app = engine.addAppModule("app");
+
+    // Register a print function — scripts call app::print(&some_string)
+    app->addFunction(
+        "(x: &str) -> void",
+        +[](void* str) {
+            std::cout << Yoyo::Engine::viewString(str) << '\n';
+        },
+        "print"
+    );
+    ```
+  </Tab>
+  <Tab title="LLVM">
+    ```cpp
+    Yoyo::LLVMAppModule* app = engine.addAppModule("app");
+
+    app->addFunction(
+        "(x: &str) -> void",
+        +[](void* str) {
+            std::cout << Yoyo::Engine::viewString(str) << '\n';
+        },
+        "print"
+    );
+    ```
+  </Tab>
+</Tabs>
+
+## 4. Add script modules
+
+```cpp
+std::string source = R"(
+main: fn = {
+    app::print(&"Hello from Yoyo!");
+})"; 
+
+engine.addModule("myscript", source);
+```
+
+`addModule` stores the source in `engine.sources` and returns a `ModuleBase*`. The source is not compiled at this point.
+
+## 5. Compile
+
+```cpp
+bool ok = engine.compile(); // YVM returns bool; LLVM is void
+```
+
+`compile()` parses every loaded source, resolves cross-module types, runs the borrow checker, and generates backend IR. Check the return value on YVM — `false` indicates a compilation error.
+
+## 6. Prepare for execution
+
+```cpp
+engine.prepareForExecution();
+```
+
+For the LLVM backend this JIT-links all modules via `llvm::orc::LLJIT`. For YVM it finalises bytecode layout and wires up native-call prototypes through libffi.
+
+## 7. Execute
+
+```cpp
+engine.execute();
+```
+
+`execute()` drives the internal `Runtime` until all coroutines (fibers) have completed or are waiting. See [Calling functions](/embedding/calling-functions) for how to create fibers and pass arguments before calling `execute()`.
+
+## Complete minimal example
+
+<Tabs>
+  <Tab title="YVM">
+    ```cpp
+    #include <iostream>
+    #include <yoyo/yvm/yvm_engine.h>
+    #include <yoyo/yvm/app_module.h>
+
+    int main() {
+        Yoyo::YVMEngine engine;
+
+        // Expose a C++ print function to scripts
+        auto* app = engine.addAppModule("app");
+        app->addFunction(
+            "(msg: &str) -> void",
+            +[](void* msg) {
+                std::cout << Yoyo::Engine::viewString(msg) << '\n';
+            },
+            "print"
+        );
+
+        std::string source = R"(
+main: fn = {
+    app::print(&"Hello from Yoyo!");
+})"; 
+
+        auto* mod = engine.addModule("hello", source);
+        if (!engine.compile()) return 1;
+        engine.prepareForExecution();
+
+        // Create a fiber for main and run
+        auto fn = engine.findFunction(mod, "hello::main").value();
+        auto fiber = engine.createFiber(fn);
+        engine.execute();
+    }
+    ```
+  </Tab>
+  <Tab title="LLVM">
+    ```cpp
+    #include <iostream>
+    #include <yoyo/llvm/llvm_engine.h>
+    #include <yoyo/llvm/app_module.h>
+
+    int main() {
+        Yoyo::LLVMEngine engine;
+
+        auto* app = engine.addAppModule("app");
+        app->addFunction(
+            "(msg: &str) -> void",
+            +[](void* msg) {
+                std::cout << Yoyo::Engine::viewString(msg) << '\n';
+            },
+            "print"
+        );
+
+        std::string source = R"(
+main: fn = {
+    app::print(&"Hello from Yoyo!");
+})"; 
+
+        engine.addModule("hello", source);
+        engine.compile();
+        engine.prepareForExecution();
+        engine.execute();
+    }
+    ```
+  </Tab>
+</Tabs>
+
+## Engine members reference
+
+### `engine.modules`
+
+```cpp
+std::unordered_map<std::string, std::unique_ptr<ModuleBase>> modules;
+```
+
+All modules (both app and script), keyed by their registered name. You can iterate this map to inspect or dump IR after compilation.
+
+### `engine.sources`
+
+```cpp
+std::unordered_map<std::string,
+    std::pair<std::string, std::vector<std::unique_ptr<Statement>>>> sources;
+```
+
+Stores the raw source strings and parsed ASTs for every script module.
+
+### `Engine::viewString(void* str)`
+
+```cpp
+static std::string_view viewString(void* str);
+```
+
+Converts a Yoyo `str` value (passed as a `void*` from a script callback) to a `std::string_view`. The view is valid for the lifetime of the Yoyo string object. Use this in any C++ function that receives a `&str` parameter from Yoyo.
+
+```cpp
+app->addFunction(
+    "(x: &str) -> void",
+    +[](void* s) {
+        auto sv = Yoyo::Engine::viewString(s);
+        std::cout << sv << '\n';
+    },
+    "log"
+);
+```
+
+### `engine.sleep(duration)`
+
+```cpp
+// Templated convenience overload
+template<class Rep, class Period>
+void sleep(const std::chrono::duration<Rep, Period>& sleep_duration);
+
+// Direct milliseconds overload
+void sleep(uint64_t milliseconds);
+```
+
+Pauses the current fiber for the specified duration without blocking other fibers in the runtime.
+
+```cpp
+engine.sleep(std::chrono::milliseconds(100));
+engine.sleep(250); // 250 ms
+```
+
+## Backend-specific API
+
+### YVMEngine
+
+#### `addDynamicLibrary(path)`
+
+```cpp
+void addDynamicLibrary(std::string_view path);
+```
+
+Loads a platform shared library (`.so` on Unix, `.dll` on Windows) and makes its exported symbols available to native modules. Call this before `compile()`.
+
+```cpp
+engine.addDynamicLibrary("mylib.so");
+```
+
+#### `findFunction(module, name)`
+
+```cpp
+std::optional<FunctionTy> findFunction(ModuleBase* mod, const std::string& function_name);
+```
+
+Looks up a compiled function by its fully-qualified name (e.g. `"myscript::main"`). Returns `std::nullopt` if not found. See [Calling functions](/embedding/calling-functions).
+
+#### `createFiber(fn)`
+
+```cpp
+Yoyo::Fiber createFiber(const FunctionTy& fn);
+```
+
+Allocates a coroutine for the given function and adds it to the runtime job queue. The returned `Fiber` owns the coroutine; its destructor releases the resource automatically.
+
+### LLVMEngine
+
+#### `addStaticLibrary(path)`
+
+```cpp
+void addStaticLibrary(std::string_view path);
+```
+
+Links a static archive (`.a`) into the JIT so Yoyo code can call functions from it.
+
+#### `addDynamicLibrary(path)`
+
+```cpp
+void addDynamicLibrary(std::string_view path);
+```
+
+Loads a shared library into the ORC JIT dylib, making its symbols available during JIT linking.

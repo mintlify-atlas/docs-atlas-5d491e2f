@@ -1,0 +1,171 @@
+---
+title: 'Modules'
+description: 'Organizing and importing code with modules'
+---
+
+Modules are the unit of code organization in Yoyo. A module declaration binds a name to an external module (either a file or a host-provided `APP` module), making its contents available through the `::` scope operator.
+
+## Importing a module
+
+```yoyo
+// Import a Yoyo source file:
+core: module = "core";
+
+// Import the host-provided APP module:
+app: module = APP;
+```
+
+The module declaration follows the universal `name: kind = value;` form. The right-hand side is either a string path or the special identifier `APP`.
+
+## The `APP` module
+
+`APP` is a special identifier that refers to functions injected by the host C++ application at runtime. This is the primary way for Yoyo scripts to call into their embedding environment:
+
+```yoyo
+// From linked_list.yoyo:
+app: module = APP
+
+main: fn = {
+    a: mut = LinkedList::<str>::new();
+    a.append("Hello");
+    a.append("World");
+    for (lol in a.iter().enumerate()) {
+        app::func(&"${lol.0}: ${*lol.1}");
+    }
+}
+```
+
+The `app::func` call invokes a C++ function registered on the `AppModule` object before compilation.
+
+## Registering app functions from C++
+
+```cpp
+// In C++:
+Yoyo::YVMEngine engine;
+auto md = engine.addAppModule("app");
+md->addFunction("(x: &str) -> void", my_func, "func");
+```
+
+The first argument is the Yoyo-side function signature. The third argument is the name used in Yoyo code.
+
+## Using module entities
+
+Access any exported entity with the `Module::entity` scope operator:
+
+```yoyo
+// Call a function from the test module:
+test::print(&"hello");
+test::assert(x == 10, &"x should be 10");
+
+// Access a type from a module:
+core::Iterator::<str>
+```
+
+## Visibility: `@public`
+
+By default, declarations are private to their module. Mark a declaration as public with the `@public` attribute (using the `#(public)` attribute syntax in source):
+
+```yoyo
+#(public)
+MyType: struct = { /* ... */ }
+```
+
+Public entities are accessible from other modules via the scope operator.
+
+## The `using` statement
+
+The `using` statement brings module entities into the current scope to avoid repeated qualification:
+
+<Tabs>
+  <Tab title="Single entity">
+    ```yoyo
+    using test::print;
+
+    main: fn = {
+        print(&"no qualification needed");
+    }
+    ```
+  </Tab>
+  <Tab title="Multiple entities">
+    ```yoyo
+    using Module2::{
+        TypeWrapper::{ Type, Type2 }
+    };
+
+    main: fn = {
+        val := Type{};
+        val2 := Type2{};
+    }
+    ```
+  </Tab>
+  <Tab title="Wildcard">
+    ```yoyo
+    using Module3::*;
+    // All public top-level entities from Module3 are in scope
+    ```
+  </Tab>
+</Tabs>
+
+`using` can appear at the top level of a file or inside a block for localized imports:
+
+```yoyo
+// From ir_gen_test.cpp:
+main: fn = {
+    {
+        using Module1::Type;
+        print(&Type{}.to_str());  // Type is only in scope in this block
+    }
+    {
+        using Module2::{ TypeWrapper::{ Type, Type2 } };
+        print(&Type{}.to_str());
+        print(&Type2{}.to_str());
+    }
+    {
+        using Module3::*;
+        print(&Type{}.to_str());
+    }
+}
+```
+
+## Nested module-like namespacing
+
+Yoyo does not have a separate namespace construct. Namespacing is achieved by nesting struct declarations:
+
+```yoyo
+Module1: struct = {
+    Type: struct = {
+        to_str: fn(&this) -> str = return "Module 1 type";
+    }
+}
+
+main: fn = {
+    val := Module1::Type{};
+    val.to_str().test::print();
+}
+```
+
+This mirrors the module scoping rules: `Module1::Type` accesses the nested `Type` struct inside `Module1`.
+
+## C interoperability
+
+C functions from shared libraries can be imported with `CImportDeclaration`. At the module level this looks like:
+
+```yoyo
+// Import a C function by name (signature inferred from the dynamic library):
+some_c_func: extern;
+```
+
+The host engine registers C libraries with `engine.addDynamicLibrary("c_file.dll")`.
+
+## Module contents
+
+A module can export:
+
+- Functions
+- Structs, enums, and unions
+- Interfaces
+- Constants
+- Type aliases
+- Nested module-like structs
+
+All of these are accessible via `ModuleName::entity` once the module is imported.

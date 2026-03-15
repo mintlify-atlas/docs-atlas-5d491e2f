@@ -1,0 +1,183 @@
+---
+title: "Building from source"
+description: "Compile Yoyo and integrate it into your build system"
+---
+
+## Prerequisites
+
+| Dependency | Version | Required for |
+|---|---|---|
+| C++20 compiler (GCC 12+, Clang 16+, MSVC 19.29+) | C++20 | Always |
+| [Meson](https://mesonbuild.com) | ≥ 0.60 | Always |
+| [Ninja](https://ninja-build.org) (or another Meson backend) | Any recent | Always |
+| [BDW-GC](https://www.hboehm.info/gc/) (`libgc`, pkg-config name `bdw-gc`) | Any recent | Always |
+| [libffi](https://sourceware.org/libffi/) | Any recent | `yvm` and `both` executors |
+| [LLVM](https://llvm.org) | 15+ | `llvm` and `both` executors |
+
+Yoyo also depends on two Git submodules that are fetched automatically:
+
+- `subprojects/yoyo-vm` — the YVM bytecode VM ([github.com/Git-i/yoyo-vm](https://github.com/Git-i/yoyo-vm))
+- `subprojects/minicoro` — stackful coroutine library ([github.com/edubart/minicoro](https://github.com/edubart/minicoro))
+
+And two Meson wrap dependencies resolved automatically at configure time:
+
+- `catch2` — unit test framework (only needed to build `ir_gen_test`)
+- `libffi` — can be provided by the system or via the wrap file in `subprojects/`
+
+## Meson options
+
+Yoyo exposes two build options defined in `meson.options`:
+
+### `executor`
+
+```
+type: combo
+choices: yvm | llvm | both
+default: yvm
+```
+
+Controls which execution backend(s) are compiled into the library.
+
+| Value | Effect |
+|---|---|
+| `yvm` | Builds only the YVM bytecode backend. Depends on `yoyo-vm` submodule and `libffi`. No LLVM required. |
+| `llvm` | Builds only the LLVM ORC JIT backend. Depends on LLVM (`llvm` pkg-config). No `libffi` required. |
+| `both` | Builds both backends. Both `libffi` and LLVM must be available. |
+
+### `llvm_static`
+
+```
+type: boolean
+default: true
+```
+
+When `executor` is `llvm` or `both`, controls whether LLVM is linked statically (`true`) or dynamically (`false`). Passed directly to Meson's `dependency('llvm', static: ...)` call.
+
+## Build commands
+
+<Tabs>
+  <Tab title="YVM only (default)">
+    ```bash
+    git clone --recurse-submodules https://github.com/your-org/yoyo.git
+    cd yoyo
+    meson setup builddir -Dexecutor=yvm
+    meson compile -C builddir
+    ```
+  </Tab>
+  <Tab title="LLVM only">
+    ```bash
+    git clone --recurse-submodules https://github.com/your-org/yoyo.git
+    cd yoyo
+    meson setup builddir -Dexecutor=llvm -Dllvm_static=true
+    meson compile -C builddir
+    ```
+  </Tab>
+  <Tab title="Both backends">
+    ```bash
+    git clone --recurse-submodules https://github.com/your-org/yoyo.git
+    cd yoyo
+    meson setup builddir -Dexecutor=both -Dllvm_static=false
+    meson compile -C builddir
+    ```
+
+    <Note>
+      Building with `both` is most commonly done with `-Dllvm_static=false` to avoid linking LLVM twice into the same binary.
+    </Note>
+  </Tab>
+  <Tab title="Shared library">
+    ```bash
+    meson setup builddir -Dexecutor=yvm -Ddefault_library=shared
+    meson compile -C builddir
+    ```
+
+    See [YOYO_DLL / YOYO_SHARED flags](#yoyo_dll-and-yoyo_shared-flags) below for what this changes at the preprocessor level.
+  </Tab>
+</Tabs>
+
+## Library output
+
+Meson produces one library target named `yoyo`:
+
+| Build type | Output file |
+|---|---|
+| Static (default) | `builddir/libyoyo.a` (Linux/macOS) / `builddir/yoyo.lib` (MSVC) |
+| Shared (`-Ddefault_library=shared`) | `builddir/libyoyo.so` (Linux) / `builddir/libyoyo.dylib` (macOS) / `builddir/yoyo.dll` (Windows) |
+
+Include directories exported by the `yoyo_dep` dependency object: `include/yoyo`.
+
+## `YOYO_DLL` and `YOYO_SHARED` flags
+
+When `default_library=shared`, the Meson build automatically adds two preprocessor defines:
+
+```meson
+yoyo_args += ['-DYOYO_DLL', '-DYOYO_SHARED']
+dependency_args += ['-DYOYO_SHARED']
+```
+
+- **`YOYO_DLL`** — defined when compiling the library itself. On MSVC, this causes `YOYO_API` to expand to `__declspec(dllexport)`.
+- **`YOYO_SHARED`** — propagated to consumers via `compile_args` in the `declare_dependency` call. On MSVC, consumers see `YOYO_API` as `__declspec(dllimport)`.
+
+On non-MSVC compilers (GCC, Clang), `YOYO_API` expands to nothing regardless of these flags; symbol visibility is controlled via `-fvisibility=hidden` if desired.
+
+<Warning>
+  If you build Yoyo as a shared library and forget to define `YOYO_SHARED` in your consuming target, MSVC builds will silently use the wrong linkage and fail at link time with unresolved external symbol errors.
+</Warning>
+
+When using Yoyo via the Meson `declare_dependency` (see below), `-DYOYO_SHARED` is forwarded automatically and you do not need to set it manually.
+
+## Using Yoyo as a Meson subproject
+
+The recommended integration path is to add Yoyo as a Meson subproject. This avoids managing include paths and link flags manually.
+
+1. Copy or symlink the Yoyo repository into your project's `subprojects/` directory:
+
+   ```bash
+   # From your project root
+   git submodule add --recurse-submodules https://github.com/your-org/yoyo.git subprojects/yoyo
+   ```
+
+2. In your `meson.build`, declare the subproject and retrieve the dependency:
+
+   ```meson
+   yoyo_proj = subproject('yoyo', default_options: ['executor=yvm'])
+   yoyo_dep  = yoyo_proj.get_variable('yoyo_dep')
+
+   executable(
+       'my_app',
+       'src/main.cpp',
+       dependencies: [yoyo_dep]
+   )
+   ```
+
+   The `yoyo_dep` object bundles:
+   - Compile args (`-DYOYO_SHARED` when applicable)
+   - Include directory `include/yoyo`
+   - Link target `libyoyo.a` / `libyoyo.so`
+   - Transitive dependencies (`bdw-gc`, `libffi`, `llvm`)
+
+3. Configure your project normally:
+
+   ```bash
+   meson setup builddir
+   meson compile -C builddir
+   ```
+
+## Building tests
+
+The Yoyo build defines one test executable:
+
+```meson
+irgen_test = executable('ir_gen_test', ['tests/ir_gen_test.cpp'],
+    dependencies: [yoyo_dep, dependency('catch2-with-main')])
+test('irgen', irgen_test, workdir: meson.current_source_dir() / 'tests')
+```
+
+`catch2-with-main` is resolved via the `subprojects/catch2.wrap` wrap file automatically. The test suite runs from the `tests/` directory (the `workdir` argument) because it opens fixture files like `source.yoyo` relative to that path.
+
+Run the tests after building:
+
+```bash
+meson test -C builddir
+```
+
+Optional: if `libgvc` (Graphviz) is found at configure time, the `ir_gen_test` binary is compiled with `-DUSE_GRAPHVIZ` and an additional CFG visualisation test case is enabled that writes a `test_result.graphviz` file.

@@ -1,0 +1,63 @@
+---
+title: 'Macros'
+description: 'Metaprogramming with Yoyo macros'
+---
+
+<Warning>
+Macros are an experimental, advanced feature. The API and behaviour are subject to change.
+</Warning>
+
+Macros allow syntactic expansion at compile time. A macro takes one or two expressions as input and produces a new expression.
+
+## Declaring a macro
+
+Macro declarations use the `macro` keyword and follow the universal declaration form:
+
+```yoyo
+macro_name: macro = (
+    first_param: ParamType,
+    // optional second_param: ParamType2
+) -> {
+    // body — statement that yields the expanded expression
+}
+```
+
+The `MacroDeclaration` structure has:
+
+- `name` — the macro's identifier
+- `first_param` — a `(name, type_string)` pair for the required first argument
+- `second_param` — an optional `(name, type_string)` pair for a second argument
+- `body` — a statement that describes the expansion
+
+## Invoking a macro
+
+Macros are invoked with the `MacroInvocation` expression form, which uses the macro's name followed by the argument(s):
+
+```yoyo
+result := macro_name!(argument);
+result := macro_name!(left, right);  // two-argument form
+```
+
+The `!` suffix on an identifier signals a macro invocation to the parser (identifiers followed by `!` are scanned as `Directive` tokens).
+
+## What macros can do
+
+During compilation the macro body is evaluated with the input arguments bound to the declared parameter names. The body can:
+
+- Construct new expressions from the inputs
+- Combine or transform the input expressions
+- Produce any expression the language can represent
+
+Macro expansion happens before type checking, so the resulting expression is type-checked in context.
+
+## Relationship to other features
+
+Macros complement but do not replace generics and interfaces:
+
+- **Generics** are the primary tool for type-level abstraction.
+- **Interfaces** handle runtime dispatch and structural polymorphism.
+- **Macros** handle syntactic patterns that cannot be expressed as functions or generics.
+
+<Info>
+For most use cases, generic functions and operator overloads are more ergonomic than macros. Reach for macros when you need to generate code that cannot be expressed as a value-level abstraction.
+</Info>

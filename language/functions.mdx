@@ -1,0 +1,243 @@
+---
+title: 'Functions'
+description: 'Declaring and calling functions in Yoyo'
+---
+
+Functions follow the universal declaration form: `name: fn (params) -> ReturnType = body;`.
+
+## Basic function declaration
+
+```yoyo
+// Single-statement body (no braces needed)
+add: fn (a: i32, b: i32) -> i32 = return a + b;
+
+// Block body
+add: fn (a: i32, b: i32) -> i32 = {
+    return a + b;
+}
+
+// No return type (implicitly void)
+print_val: fn (x: i32) = {
+    "${x}".test::print();
+}
+```
+
+## Parameters
+
+Each parameter is written as `name: Type`:
+
+```yoyo
+greet: fn (name: str, times: i32) -> str = {
+    return "Hello, ${name}!";
+}
+```
+
+Parameters are immutable by default. Pass a mutable reference to allow mutation:
+
+```yoyo
+increment: fn (x: &mut i32) = *x = *x + 1;
+```
+
+## Return types
+
+The return type follows `->`. If omitted, the function returns `void`.
+
+```yoyo
+get_answer: fn -> i32 = return 42;
+do_work: fn = { /* returns void */ }
+```
+
+Return types can be any valid type, including optionals and results:
+
+```yoyo
+// From tic_tac_toe.yoyo:
+check_winner: fn (&this) -> Player? = {
+    // ...
+    return null;
+}
+
+// From ir_gen_test.cpp tests:
+main: fn -> i32 \ str = {
+    // returns either i32 or an error str
+}
+```
+
+## Methods and `this`
+
+Methods are functions declared inside a struct body that take a `this` parameter:
+
+| Parameter | Meaning |
+|-----------|---------|
+| `&this` | Immutable borrow of the receiver |
+| `&mut this` | Mutable borrow of the receiver |
+
+```yoyo
+// From tic_tac_toe.yoyo:
+Game: struct = {
+    player: Player,
+
+    render: fn (&this) = {
+        // read-only access via this
+    }
+
+    play: fn (&mut this) = {
+        // can mutate fields through this
+        this.player = this.player.cycle();
+    }
+}
+```
+
+Call methods on a value with dot notation:
+
+```yoyo
+game.render();
+game.play();
+```
+
+## UFCS — uniform function call syntax
+
+Any function can be called as a method using the qualified `value.module::function()` form. This allows "extending" a type with free functions:
+
+```yoyo
+// Defined as a free function:
+print: fn (s: &str) = { /* ... */ }
+
+// Called as a method via UFCS:
+"Hello".test::print();
+"${val}".test::print();
+
+// Also from linked_list.yoyo:
+last.next = gcnew Node::<T>{ .data = value, .next = null };
+// Explicit interface dispatch:
+this.first_iter.core::Iterator::<O>::next()
+```
+
+This is particularly useful for calling interface methods on a specific implementation when multiple implementations are in scope.
+
+## Generic functions
+
+Type parameters are introduced with `::<T>` after `fn`:
+
+```yoyo
+// From ir_gen_test.cpp:
+produce: fn::<T>(val: T) -> T = return val;
+
+// Multiple type parameters with constraints:
+enumerate: fn::<T: impl core::Iterator::<O>, O> (iter: T) ->
+    EnumerateIter::<T, O> = return EnumerateIter::<T, O>{.actual_iter = iter, .idx = 0};
+```
+
+See [Generics](/language/generics) for full details.
+
+## Operator overloads
+
+Operators are overloaded with the `operator` keyword:
+
+```yoyo
+// From source.yoyo:
+operator: [](x: &Vector2, y: u32) -> u32 = {
+    if (y == 0) return x.x; else return x.y;
+}
+operator: mut [](x: &mut Vector2, y: u32) -> u32 = {
+    return 100;
+}
+
+// From ir_gen_test.cpp — dot product:
+operator: *::<T>(a: Vec2::<T>, b: Vec2::<T>) -> T = {
+    return a.x * b.x + a.y * b.y;
+}
+```
+
+Overloadable operators: `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, `<=>`, `[]`, `mut []`.
+
+The `mut []` form is for the subscript operator on mutable receivers.
+
+## Lambda expressions
+
+Lambdas capture variables from the enclosing scope:
+
+```yoyo
+// Capture by mutable reference:
+func := |&mut b| {
+    *b = 40;
+};
+func();
+```
+
+Captures are listed inside `| |` before the body. Capture modes:
+- `name` — move/own
+- `&name` — borrow immutably
+- `&mut name` — borrow mutably
+
+Lambdas are stored with a unique `__lambda` type inferred at the call site.
+
+## Calling functions
+
+```yoyo
+// Direct call:
+result := add(10, 20);
+
+// Method call:
+game.render();
+
+// UFCS:
+"hello".test::print();
+
+// Subscript:
+arr[index]
+
+// Scoped call (static method):
+Game: struct = {
+    new: fn -> Game = { /* ... */ }
+}
+game: mut = Game::new();
+```
+
+## The `.try` operator
+
+Postfix `.try` on a result type unwraps the success value or returns early with the error:
+
+```yoyo
+main: fn -> i32 \ str = {
+    result: mut = test::return_result();
+    obj := result.try    // if error, returns it immediately
+}
+```
+
+## `spawn` — coroutine spawning
+
+The `spawn` expression launches a function as a coroutine (fiber):
+
+```yoyo
+spawn some_async_function(args);
+```
+
+Spawned functions run cooperatively. This is an advanced feature tied to the YVM fiber system.
+
+## Constants
+
+Top-level constants are declared with `const`:
+
+```yoyo
+// From ir_gen_test.cpp:
+constant: const i32 = 10;
+```
+
+## Real-world example
+
+From `linked_list.yoyo`, a generic function using UFCS and interface constraints:
+
+```yoyo
+chain: fn::<A: impl core::Iterator::<O>, B: impl core::Iterator::<O>, O>
+    (first: A, snd: B) -> ChainIter::<A, B, O>
+    = return ChainIter::<A, B, O>{.first_iter = first, .second_iter = snd};
+
+main: fn = {
+    a: mut = LinkedList::<str>::new();
+    a.append("Hello");
+    a.append("World");
+    for (lol in a.iter().chain(b.iter()).enumerate()) {
+        app::func(&"${lol.0}: ${*lol.1}");
+    }
+}
+```

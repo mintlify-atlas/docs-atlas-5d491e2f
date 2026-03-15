@@ -1,0 +1,249 @@
+---
+title: 'Type system'
+description: 'Built-in types, type inference, and composite types'
+---
+
+Yoyo is statically typed. Every value has a type known at compile time. The type system covers primitive scalars, strings, references, arrays, tuples, optionals, results, and user-defined types.
+
+## Primitive types
+
+<CardGroup cols={3}>
+  <Card title="Signed integers">
+    `i8`, `i16`, `i32`, `i64`
+  </Card>
+  <Card title="Unsigned integers">
+    `u8`, `u16`, `u32`, `u64`
+  </Card>
+  <Card title="Floating point">
+    `f32`, `f64`
+  </Card>
+  <Card title="Boolean">
+    `bool` — values `true` and `false`
+  </Card>
+  <Card title="Character">
+    `char` — a Unicode scalar value
+  </Card>
+  <Card title="Void">
+    `void` — the unit type, no value
+  </Card>
+</CardGroup>
+
+```yoyo
+x: i32 = 42;
+y: f64 = 3.14;
+flag: bool = true;
+letter: char = 'A';
+```
+
+## The `str` type
+
+`str` is the built-in string type. String literals produce `str` values. Strings support interpolation with `${expr}`.
+
+```yoyo
+name: str = "Yoyo";
+greeting := "Hello, ${name}!";
+```
+
+## The `ptr` type
+
+`ptr` is an opaque, untyped pointer used for C interoperability. It carries no lifetime or type information and is not tracked by the borrow checker.
+
+```yoyo
+handle: ptr = get_c_handle();
+```
+
+## Type inference
+
+The `:=` shorthand and untyped mutable declarations infer the type from the initialiser:
+
+```yoyo
+x := 10;        // inferred: i32
+y: mut = 3.14;  // inferred: f64
+```
+
+Explicit annotations are required when the inferred type would be ambiguous.
+
+## Reference types
+
+References borrow a value without taking ownership:
+
+| Syntax | Internal name | Meaning |
+|--------|---------------|---------|
+| `&T` | `__ref` | Immutable borrow of `T` |
+| `&mut T` | `__ref_mut` | Mutable borrow of `T` |
+
+```yoyo
+func: fn (x: &i32) = return;   // borrows x
+mutate: fn (x: &mut i32) = *x = 99;
+```
+
+References are never null and are checked by the borrow checker at compile time.
+
+## GC references (`^T`)
+
+`^T` is a garbage-collected heap reference. Values of type `^T` are allocated with `gcnew` and managed by BDW-GC:
+
+```yoyo
+a: ^i32 = gcnew 10;
+```
+
+GC references enable cyclic and self-referential data structures. They are not tracked by the borrow checker in the same way as stack references.
+
+## Optional types (`T?`)
+
+An optional holds either a value of type `T` or nothing (`null`). The syntax `T?` is shorthand for the internal type `__opt::<T>`:
+
+```yoyo
+// From tic_tac_toe.yoyo:
+check_winner: fn (&this) -> Player? = {
+    // ...
+    return null;  // no winner yet
+}
+```
+
+Unwrap an optional with the `if |name|` form:
+
+```yoyo
+if |winner| (game.check_winner()) {
+    // winner: Player is available here
+}
+```
+
+## Result types (`T!E` / `T \ E`)
+
+A result holds either a successful value of type `T` or an error of type `E`. Written as `T!E` or `T \ E`:
+
+```yoyo
+main: fn -> i32 \ str = {
+    result: mut = test::return_result();
+    obj := result.try    // propagates the error if Err
+}
+```
+
+The `.try` postfix operator unwraps a result, returning early with the error if the result holds an error.
+
+## Tuple types
+
+Tuples group a fixed set of heterogeneous values. Written as `(A, B, ...)`, internally `__tup`:
+
+```yoyo
+pair: (i32, str) = (42, "hello");
+
+// Tuple element access:
+first := pair.0;
+second := pair.1;
+```
+
+From `linked_list.yoyo`, tuples are used for enumerated iteration:
+
+```yoyo
+// yields (u64, &str) pairs
+for (lol in a.iter().enumerate()) {
+    app::func(&"${lol.0}: ${*lol.1}");
+}
+```
+
+## Variant types
+
+A variant (internally `__var`) is a type that can hold one of several possible types. Variants are created implicitly when branches of an `if` expression return different types:
+
+```yoyo
+val := if (condition) { 42 } else { "text" };
+// val: __var::<i32, str>
+```
+
+## Array types
+
+<Tabs>
+  <Tab title="Static array [T; N]">
+    A fixed-size array of `N` elements of type `T`, allocated on the stack:
+
+    ```yoyo
+    arr: [i32; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+    // From tic_tac_toe.yoyo:
+    data: [Player; 9]
+
+    // Array fill syntax:
+    filled: [i64; 10] = [10; constant];  // 10 elements all equal to `constant`
+    ```
+  </Tab>
+  <Tab title="Dynamic array [T]">
+    A heap-allocated, growable array of `T`:
+
+    ```yoyo
+    items: [i32] = [1, 2, 3];
+    ```
+  </Tab>
+  <Tab title="Slice &[T] / &mut [T]">
+    A borrowed view into contiguous elements — no ownership:
+
+    ```yoyo
+    view: &[i32]     = &arr;       // immutable slice
+    view: &mut [i32] = &mut arr;   // mutable slice
+    ```
+  </Tab>
+</Tabs>
+
+## Function types
+
+Functions are first-class values. A stored function has type `fn(A, B) -> R`, internally `__fn`:
+
+```yoyo
+callback: fn(i32) -> bool = some_function;
+```
+
+Lambda types are distinct from named function types. Lambda type names are generated and start with `__lambda`.
+
+## View types
+
+`view` and `mut_view` are special types used internally to represent non-owning references to values in certain contexts, particularly in operator overloads and borrow-checked code paths.
+
+## Casting with `as`
+
+Primitive types can be cast with `as`:
+
+```yoyo
+x: i32 = 42;
+y: i64 = x as i64;
+z: f64 = x as f64;
+```
+
+## Type aliases
+
+Aliases introduce a new name for an existing type:
+
+```yoyo
+Bytes: type = [u8];
+Index: type = u64;
+```
+
+Generic aliases are supported:
+
+```yoyo
+Pair: type::<A, B> = (A, B);
+```
+
+## Summary table
+
+| Syntax | Internal name | Description |
+|--------|---------------|-------------|
+| `i8`…`i64`, `u8`…`u64` | — | Integer types |
+| `f32`, `f64` | — | Floating-point types |
+| `bool` | — | Boolean |
+| `char` | — | Unicode character |
+| `void` | — | Unit/no value |
+| `str` | `str` | String |
+| `ptr` | `ptr` | Opaque C pointer |
+| `&T` | `__ref` | Immutable reference |
+| `&mut T` | `__ref_mut` | Mutable reference |
+| `^T` | `gc_reference` | GC heap reference |
+| `T?` | `__opt` | Optional |
+| `T!E` / `T \ E` | `__res` | Result |
+| `(A, B)` | `__tup` | Tuple |
+| `__var` | `__var` | Variant |
+| `[T; N]` | — | Static array |
+| `[T]` | — | Dynamic array |
+| `&[T]` | — | Immutable slice |
+| `&mut [T]` | — | Mutable slice |
+| `fn(A) -> R` | `__fn` | Function value |

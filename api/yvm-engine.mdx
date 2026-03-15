@@ -1,0 +1,346 @@
+---
+title: "YVMEngine"
+description: "The built-in bytecode VM backend for Yoyo"
+---
+
+`Yoyo::YVMEngine` is the built-in bytecode virtual machine backend. It compiles Yoyo source to Yvm bytecode and executes it via an internal VM with libffi-backed native calls.
+
+```cpp
+#include <yoyo/yvm/yvm_engine.h>
+#include <yoyo/yvm/app_module.h>
+```
+
+<Note>
+  YVMEngine has no external library dependencies beyond libffi. It is the recommended backend for embedding Yoyo in projects that do not already use LLVM.
+</Note>
+
+## Class definition
+
+```cpp
+namespace Yoyo {
+    struct FunctionTy {
+        uint64_t*      code;
+        StructNativeTy* params;
+        NativeTy*      ret;
+        bool           should_sret;
+    };
+
+    class YVMEngine : public Engine {
+    public:
+        YVMEngine();
+        ~YVMEngine() override;
+
+        YVMAppModule* addAppModule(const std::string& name);
+        ModuleBase*   addModule(const std::string& module_name, std::string source);
+        bool          compile();
+        void          prepareForExecution();
+        void          addDynamicLibrary(std::string_view path);
+        Fiber         createFiber(const FunctionTy& fn);
+        std::optional<FunctionTy>
+                      findFunction(ModuleBase* mod, const std::string& function_name);
+
+        void*  createGlobalConstant(const Type&, const std::vector<Constant>&, IRGenerator*) override;
+        void*  findNativeFunction(const std::string& name);
+        size_t getTypeSpawnIdx(const Type& tp);
+
+        Yvm::VM            vm;
+        StructTypeSelector struct_manager;
+        UniqueFISelector   fi_manager;
+        UnionTypeSelector  union_manager;
+        ArrayTypeSelector  array_manager;
+        std::vector<NativeModule*> external_dlls;
+    };
+}
+```
+
+## Nested type: `FunctionTy`
+
+`FunctionTy` describes a compiled Yoyo function in terms the VM and host code both understand.
+
+<Expandable title="FunctionTy struct">
+
+```cpp
+struct FunctionTy {
+    uint64_t*       code;
+    StructNativeTy* params;
+    NativeTy*       ret;
+    bool            should_sret;
+};
+```
+
+<ResponseField name="code" type="uint64_t*">
+  Pointer to the compiled bytecode instruction stream for this function.
+</ResponseField>
+
+<ResponseField name="params" type="StructNativeTy*">
+  libffi native type descriptor for the parameter block. Describes the memory layout of arguments passed to the function.
+</ResponseField>
+
+<ResponseField name="ret" type="NativeTy*">
+  libffi native type descriptor for the return value.
+</ResponseField>
+
+<ResponseField name="should_sret" type="bool">
+  When `true`, the function returns its value through a hidden output pointer prepended to the argument list, rather than through the normal return register. Mirrors the same `should_sret` semantics as `AppModule::addFunction`.
+</ResponseField>
+
+</Expandable>
+
+## Data members
+
+<ResponseField name="vm" type="Yvm::VM">
+  The bytecode virtual machine instance. Executes compiled Yvm instruction streams.
+</ResponseField>
+
+<ResponseField name="struct_manager" type="StructTypeSelector">
+  Manages native type descriptors for struct types, ensuring a single `StructNativeTy` per unique struct layout.
+</ResponseField>
+
+<ResponseField name="fi_manager" type="UniqueFISelector">
+  Manages libffi call interface (`ffi_cif`) objects for function call prototypes.
+</ResponseField>
+
+<ResponseField name="union_manager" type="UnionTypeSelector">
+  Manages native type descriptors for union types.
+</ResponseField>
+
+<ResponseField name="array_manager" type="ArrayTypeSelector">
+  Manages native type descriptors for array types.
+</ResponseField>
+
+<ResponseField name="external_dlls" type="std::vector<NativeModule*>">
+  Handles to dynamically loaded native libraries opened via `addDynamicLibrary`. The destructor closes all handles.
+</ResponseField>
+
+## Constructors and destructor
+
+### `YVMEngine()`
+
+Default constructor. Initialises the VM, all type selector managers, and the base `Engine`.
+
+### `~YVMEngine()`
+
+Destructor. Closes all handles in `external_dlls` and releases VM resources.
+
+## Methods
+
+### `addAppModule`
+
+```cpp
+YVMAppModule* addAppModule(const std::string& name);
+```
+
+Creates a new `YVMAppModule`, registers it under `name`, and returns a raw pointer to it.
+
+<ParamField body="name" type="const std::string&">
+  The namespace name scripts use to call host functions.
+</ParamField>
+
+<ResponseField name="return" type="YVMAppModule*">
+  Pointer to the newly created app module. Valid for the lifetime of the engine.
+</ResponseField>
+
+### `addModule`
+
+```cpp
+ModuleBase* addModule(const std::string& module_name, std::string source);
+```
+
+Registers a Yoyo script module. The source is stored and parsed later during `compile()`.
+
+<ParamField body="module_name" type="const std::string&">
+  A unique name for this script module.
+</ParamField>
+
+<ParamField body="source" type="std::string">
+  The full Yoyo source text.
+</ParamField>
+
+<ResponseField name="return" type="ModuleBase*">
+  Pointer to the newly created module entry. The engine owns the module. This pointer can be passed to `findFunction`.
+</ResponseField>
+
+### `compile`
+
+```cpp
+bool compile();
+```
+
+Parses all registered script modules, runs the type checker and borrow checker, and compiles them to Yvm bytecode.
+
+<ResponseField name="return" type="bool">
+  `true` on success, `false` if any compilation error occurred. Errors are reported to standard error.
+</ResponseField>
+
+<Note>
+  Unlike `LLVMEngine::compile()`, this method returns `false` on error instead of throwing. Always check the return value.
+</Note>
+
+```cpp
+if (!engine.compile()) {
+    std::cerr << "compilation failed\n";
+    return 1;
+}
+```
+
+### `prepareForExecution`
+
+```cpp
+void prepareForExecution();
+```
+
+Finalises bytecode layout and wires up all native-call prototypes through libffi. Must be called after `compile()` and before `execute()`.
+
+### `addDynamicLibrary`
+
+```cpp
+void addDynamicLibrary(std::string_view path);
+```
+
+Loads a shared library (`.so` / `.dll`) via `NativeModule` and appends it to `external_dlls`. Its exported symbols become available for native calls from Yoyo scripts. Call before `compile()`.
+
+<ParamField body="path" type="std::string_view">
+  Filesystem path to the shared library.
+</ParamField>
+
+```cpp
+engine.addDynamicLibrary("./mylib.so");
+```
+
+### `findFunction`
+
+```cpp
+std::optional<FunctionTy>
+    findFunction(ModuleBase* mod, const std::string& function_name);
+```
+
+Looks up a compiled function by its fully-qualified name within the given module. Must be called after `compile()`.
+
+<ParamField body="mod" type="ModuleBase*">
+  The module to search in. Obtained from the return value of `addModule`.
+</ParamField>
+
+<ParamField body="function_name" type="const std::string&">
+  Fully-qualified function name, e.g. `"myscript::main"`.
+</ParamField>
+
+<ResponseField name="return" type="std::optional<FunctionTy>">
+  The compiled function descriptor, or `std::nullopt` if not found.
+</ResponseField>
+
+```cpp
+auto fn = engine.findFunction(mod, "myscript::main");
+if (!fn) {
+    std::cerr << "function not found\n";
+    return 1;
+}
+```
+
+### `createFiber`
+
+```cpp
+Fiber createFiber(const FunctionTy& fn);
+```
+
+Allocates a coroutine for the given function, adds it to the runtime scheduler, and returns a `Fiber` that owns the coroutine.
+
+<ParamField body="fn" type="const FunctionTy&">
+  A compiled function descriptor returned by `findFunction`.
+</ParamField>
+
+<ResponseField name="return" type="Fiber">
+  A `Fiber` owning the new coroutine. The coroutine is already scheduled — call `engine.execute()` to run it.
+</ResponseField>
+
+```cpp
+auto fn = engine.findFunction(mod, "myscript::compute").value();
+Yoyo::Fiber fiber = engine.createFiber(fn);
+engine.execute();
+int32_t result = fiber.get<int32_t>();
+```
+
+<Warning>
+  `Fiber` is not copyable. Do not attempt to copy the return value; use move semantics or keep it in place.
+</Warning>
+
+### `findNativeFunction`
+
+```cpp
+void* findNativeFunction(const std::string& name);
+```
+
+Looks up an exported symbol by name across all loaded native libraries (`external_dlls`). Returns `nullptr` if not found.
+
+<ParamField body="name" type="const std::string&">
+  The symbol name to look up.
+</ParamField>
+
+<ResponseField name="return" type="void*">
+  Pointer to the symbol, or `nullptr`.
+</ResponseField>
+
+### `getTypeSpawnIdx`
+
+```cpp
+size_t getTypeSpawnIdx(const Type& tp);
+```
+
+Internal method that returns a unique index used by the VM to identify a type's spawn (allocation) routine. Not intended for direct use from host code.
+
+<ParamField body="tp" type="const Type&">
+  The Yoyo type to look up.
+</ParamField>
+
+<ResponseField name="return" type="size_t">
+  The type's spawn index in the VM's type table.
+</ResponseField>
+
+### `createGlobalConstant` (override)
+
+```cpp
+void* createGlobalConstant(
+    const Type& type,
+    const std::vector<Constant>& args,
+    IRGenerator*
+) override;
+```
+
+Internal override that materialises a compile-time constant for the YVM backend. Not intended for direct use from host code.
+
+## Typical setup sequence
+
+```cpp
+#include <yoyo/yvm/yvm_engine.h>
+#include <yoyo/yvm/app_module.h>
+#include <iostream>
+
+void host_print(void* s) {
+    std::cout << Yoyo::Engine::viewString(s) << '\n';
+}
+
+int main() {
+    Yoyo::YVMEngine engine;
+
+    auto* app = engine.addAppModule("app");
+    app->addFunction("(msg: &str) -> void", host_print, "print");
+
+    auto* mod = engine.addModule("hello", R"(
+main: fn = {
+    app::print(&"Hello from YVM!");
+})");
+
+    if (!engine.compile()) return 1;
+    engine.prepareForExecution();
+
+    auto fn = engine.findFunction(mod, "hello::main").value();
+    Yoyo::Fiber fiber = engine.createFiber(fn);
+    engine.execute();
+}
+```
+
+## See also
+
+- [Engine](/api/engine) — base class
+- [YVMAppModule / AppModule](/api/app-module)
+- [Fiber](/api/fiber)
+- [LLVMEngine](/api/llvm-engine) — the alternative LLVM JIT backend

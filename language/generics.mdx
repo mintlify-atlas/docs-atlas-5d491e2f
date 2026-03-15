@@ -1,0 +1,227 @@
+---
+title: 'Generics'
+description: 'Parameterized types and functions'
+---
+
+Generics allow functions, structs, interfaces, and aliases to be parameterized over one or more types. Yoyo uses monomorphization — a separate, fully specialized copy is generated for each unique combination of type arguments.
+
+## Generic functions
+
+Type parameters are introduced with `::<TypeParams>` after `fn`:
+
+```yoyo
+// Single type parameter:
+produce: fn::<T>(val: T) -> T = return val;
+
+// Multiple type parameters:
+map: fn::<A, B>(val: A, f: fn(A) -> B) -> B = return f(val);
+```
+
+The compiler infers type arguments from the call site whenever possible:
+
+```yoyo
+result := produce(42);        // T inferred as i32
+result2 := produce("hello");  // T inferred as str
+```
+
+You can also supply them explicitly:
+
+```yoyo
+result := produce::<i32>(42);
+```
+
+## Generic structs
+
+Structs are parameterized with `::<T>` after the `struct` keyword:
+
+```yoyo
+// From linked_list.yoyo:
+Node: struct::<T> = {
+    data: T,
+    next: (^Node::<T>)?    // recursive via GC reference
+}
+
+LinkedList: struct::<T> = {
+    first: (^Node::<T>)?,
+    new: fn -> This = return This{ .first = null };
+    append: fn (&mut this, value: T) = {
+        // ...
+        last.next = gcnew Node::<T>{ .data = value, .next = null };
+    }
+}
+```
+
+Instantiate a generic struct by supplying the type argument with `::<Type>`:
+
+```yoyo
+a: mut = LinkedList::<str>::new();
+a.append("Hello");
+a.append("World");
+```
+
+Within method bodies, `This` refers to the current instantiation of the enclosing generic struct:
+
+```yoyo
+new: fn -> This = return This{ .first = null };
+```
+
+## Generic struct with ownership annotation
+
+The `:&` ownership and generic parameters can be combined:
+
+```yoyo
+// Non-owning generic struct:
+LinkedListIterator: struct:&::<T> impl core::Iterator::<&T> = {
+    curr: (^Node::<T>)?,
+    // ...
+}
+```
+
+## Multiple type parameters
+
+```yoyo
+// From linked_list.yoyo:
+EnumerateIter: struct:&::<T, O> impl core::Iterator::<(u64, O)> = {
+    actual_iter: T,
+    idx: u64,
+    impl core::Iterator::<(u64, O)> {
+        next: fn (&mut this) -> (u64, O)? = {
+            if |nxt| (this.actual_iter.core::Iterator::<O>::next()) {
+                this.idx = this.idx + 1;
+                return (this.idx, nxt);
+            }
+            else return null;
+        }
+    }
+}
+
+ChainIter: struct:&::<A, B, O> impl core::Iterator::<O> = {
+    first_iter: A,
+    second_iter: B,
+    impl core::Iterator::<O> {
+        next: fn (&mut this) -> O? = {
+            if |nxt| (this.first_iter.core::Iterator::<O>::next()) return nxt;
+            else return this.second_iter.core::Iterator::<O>::next();
+        }
+    }
+}
+```
+
+## Constraints
+
+Type parameters can be constrained to require that a type implements an interface. The constraint syntax is `T: impl InterfaceName`:
+
+```yoyo
+// T must implement Iterator yielding O:
+enumerate: fn::<T: impl core::Iterator::<O>, O> (iter: T) ->
+    EnumerateIter::<T, O> = return EnumerateIter::<T, O>{.actual_iter = iter, .idx = 0};
+
+// Both A and B must implement Iterator yielding O:
+chain: fn::<A: impl core::Iterator::<O>, B: impl core::Iterator::<O>, O>
+    (first: A, snd: B) -> ChainIter::<A, B, O>
+    = return ChainIter::<A, B, O>{.first_iter = first, .second_iter = snd};
+```
+
+Multiple constraints can be applied to the same parameter:
+
+```yoyo
+func: fn::<T: impl InterfaceA: impl InterfaceB>(val: T) = return;
+```
+
+## Generic interfaces
+
+Interfaces can also be generic:
+
+```yoyo
+core::Iterator: interface::<T> = {
+    next: fn (&mut this) -> T?
+}
+
+InterfaceWrapper: struct::<T> = {
+    Interface: interface = { /* methods */ }
+}
+```
+
+Using a nested generic interface:
+
+```yoyo
+takes_generic_intf: fn::<O, T: impl InterfaceWrapper::<O>::Interface>(arg: T) -> O = return;
+```
+
+## Generic aliases
+
+Type aliases can have type parameters:
+
+```yoyo
+Pair: type::<A, B> = (A, B);
+MaybeList: type::<T> = ([T])?;
+```
+
+## Operator overloads with generics
+
+Operator overloads can be generic:
+
+```yoyo
+// From ir_gen_test.cpp — dot product for any Vec2:<T>:
+operator: *::<T>(a: Vec2::<T>, b: Vec2::<T>) -> T = {
+    return a.x * b.x + a.y * b.y;
+}
+
+// Borrow operator overload:
+operator: &::<T>(input: &Wrapper::<T>) -> &T = {
+    return &input.data;
+}
+```
+
+## Monomorphization
+
+Yoyo generics are monomorphized: the compiler generates a distinct specialized copy of each generic function or struct for every unique set of type arguments used in the program. This means:
+
+- No runtime overhead for generic dispatch
+- Full type safety — all type errors are caught at compile time
+- Larger binary size for many instantiations
+
+<Note>
+Type inference reduces the need to write type arguments explicitly. The compiler can deduce `T` in most cases from the argument types at the call site.
+</Note>
+
+## Real-world example
+
+The complete generic linked list from `linked_list.yoyo`:
+
+```yoyo
+Node: struct::<T> = {
+    data: T,
+    next: (^Node::<T>)?
+}
+
+LinkedList: struct::<T> = {
+    first: (^Node::<T>)?,
+    new: fn -> This = return This{ .first = null };
+    append: fn (&mut this, value: T) = {
+        if |val| (this.first) {
+            last: mut = val;
+            should_loop: mut = true;
+            while (should_loop) {
+                if |nxt| (last.next) last = nxt;
+                else should_loop = false;
+            }
+            last.next = gcnew Node::<T>{ .data = value, .next = null };
+        } else {
+            this.first = gcnew Node::<T>{ .data = value, .next = null };
+        }
+    }
+}
+
+iter: fn::<T> (list: &LinkedList::<T>) -> LinkedListIterator::<T>
+    = return LinkedListIterator::<T> { .curr = list.first };
+
+main: fn = {
+    a: mut = LinkedList::<str>::new();
+    a.append("Hello");
+    a.append("World");
+    for (lol in a.iter().enumerate()) {
+        app::func(&"${lol.0}: ${*lol.1}");
+    }
+}
+```

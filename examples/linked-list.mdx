@@ -1,0 +1,273 @@
+---
+title: 'Generic linked list'
+description: 'A fully generic linked list with iterators'
+---
+
+This example implements a fully generic singly-linked list in Yoyo, then layers iterator adaptors on top of it — including `enumerate` and `chain` — all without any runtime overhead beyond normal GC allocations. It demonstrates GC-managed heap allocation, optional types, generic structs, trait implementations, and the `for … in` loop.
+
+## App module declaration
+
+```yoyo
+app: module = APP
+```
+
+The script expects the host to provide an app module called `app`. See the [Hello World](/examples/hello-world) example for how to register it from C++.
+
+## The `Node` and `LinkedList` structs
+
+```yoyo
+Node: struct::<T> = {
+    data: T,
+    next: (^Node::<T>)?
+}
+LinkedList: struct::<T> = {
+    first: (^Node::<T>)?,
+    new: fn -> This = return This{ .first = null };
+    append: fn (&mut this, value: T) = {
+        if |val| (this.first) {
+            last: mut = val;
+            //implement options as truthy values and break
+            should_loop: mut = true;
+            while (should_loop) {
+                if |nxt| (last.next) last = nxt;
+                else should_loop = false;
+            }
+            last.next = gcnew Node::<T>{ .data = value, .next = null };
+        } else {
+            this.first = gcnew Node::<T>{ .data = value, .next = null };
+        }
+    }
+}
+```
+
+Several language features are in play here:
+
+**Generic structs** — `struct::<T>` introduces a type parameter. `Node::<T>` and `LinkedList::<T>` are each generic over any element type `T`.
+
+**GC pointer type** — `^Node::<T>` is a garbage-collected pointer to a `Node::<T>`. The runtime tracks these automatically; you never call `delete`.
+
+**Optional type** — `(^Node::<T>)?` is an optional GC pointer: it can be `null` or hold a value. The `?` suffix applies to any type.
+
+**`gcnew`** — allocates a value on the GC heap and returns a `^T`. Equivalent to `new` in C++ but managed by the collector:
+
+```yoyo
+last.next = gcnew Node::<T>{ .data = value, .next = null };
+```
+
+**Optional binding with `if |val| (expr)`** — this is Yoyo's pattern for safely unwrapping an optional. If `this.first` is non-null, `val` is bound to its inner value inside the `if` block; the `else` branch runs when it is `null`:
+
+```yoyo
+if |val| (this.first) {
+    // val is ^Node::<T>, guaranteed non-null
+} else {
+    // this.first was null
+}
+```
+
+**`This` in a static constructor** — `new: fn -> This` is a static method that returns an instance of the enclosing struct. Inside the body, `This` refers to the struct type being defined, so `This{ .first = null }` constructs a zero-initialised `LinkedList::<T>`.
+
+## The `LinkedListIterator`
+
+```yoyo
+LinkedListIterator: struct:&::<T> impl core::Iterator::<&T> = {
+    curr: (^Node::<T>)?,
+    impl core::Iterator::<&T>
+    {
+        next: fn (&mut this) -> (&T)? = {
+            if |node| (this.curr) {
+                this.curr = node.next;
+                return &node.data;
+            }
+            else return null;
+        }
+    }
+}
+```
+
+`struct:&` marks this as a *borrowing* struct — it holds a reference into the linked list rather than owning nodes. The `impl core::Iterator::<&T>` clause declares that `LinkedListIterator::<T>` satisfies the `core::Iterator` interface parameterised on `&T`.
+
+The `next` method advances the cursor and yields a borrowed reference to the current node's data, or `null` when the list is exhausted.
+
+## Iterator adaptors
+
+### `EnumerateIter`
+
+```yoyo
+EnumerateIter: struct:&::<T, O> impl core::Iterator::<(u64, O)> = {
+    actual_iter: T,
+    idx: u64,
+    impl core::Iterator::<(u64, O)> {
+        next: fn (&mut this) -> (u64, O)? = {
+            if |nxt| (this.actual_iter.core::Iterator::<O>::next()) {
+                this.idx = this.idx + 1;
+                return (this.idx, nxt);
+            }
+            else return null;
+        }
+    }
+}
+```
+
+`EnumerateIter` wraps any iterator `T` that yields items of type `O` and pairs each item with a running `u64` counter. The return type `(u64, O)?` is a tuple optional — `(u64, O)` is a first-class tuple type in Yoyo.
+
+Notice the qualified method call `this.actual_iter.core::Iterator::<O>::next()`. When multiple trait implementations are in scope, Yoyo lets you disambiguate by spelling out the full path.
+
+### `ChainIter`
+
+```yoyo
+ChainIter: struct:&::<A, B, O> impl core::Iterator::<O> = 
+{
+    first_iter: A,
+    second_iter: B,
+    impl core::Iterator::<O> {
+        next: fn (&mut this) -> O? = {
+            if |nxt| (this.first_iter.core::Iterator::<O>::next()) return nxt;
+            else return this.second_iter.core::Iterator::<O>::next();
+        }
+    }		
+}
+```
+
+`ChainIter` drains `first_iter` before switching to `second_iter`. Both must implement `core::Iterator::<O>` for the same output type `O`. This is expressed as the bounded type parameters `A: impl core::Iterator::<O>` and `B: impl core::Iterator::<O>` on the free function below.
+
+## Free functions: `iter`, `enumerate`, `chain`
+
+```yoyo
+iter: fn::<T> (list: &LinkedList::<T>) -> LinkedListIterator::<T>
+    = return LinkedListIterator::<T> { .curr = list.first };
+
+enumerate: fn::<T: impl core::Iterator::<O>, O> (iter: T) ->
+    EnumerateIter::<T, O> = return EnumerateIter::<T, O>{.actual_iter = iter, .idx = 0};
+
+chain: fn::<A: impl core::Iterator::<O>, B: impl core::Iterator::<O>, O> 
+    (first: A, snd: B) -> ChainIter::<A, B, O> = return ChainIter::<A, B, O>{.first_iter = first, .second_iter = snd};
+```
+
+These are top-level generic functions rather than methods, following the same convention as Rust's iterator adaptor ecosystem. The type constraints after `:` in the generic parameter list — `T: impl core::Iterator::<O>` — require the caller to pass something that satisfies the named interface.
+
+## The `main` function
+
+```yoyo
+main: fn = {
+    a: mut = LinkedList::<str>::new();
+    a.append("Hello");
+    a.append("World");
+    a.append("Stuff");
+    a.append("Others");
+    b: mut = LinkedList::<str>::new();
+    b.append("Second List");
+    b.append("Second List Again");
+    for (lol in a.iter().chain(b.iter()).enumerate()) {
+        app::func(&"${lol.0}: ${*lol.1}");
+    }
+}
+```
+
+The call chain `a.iter().chain(b.iter()).enumerate()` composes three iterator types without any heap allocation for the adaptors themselves — they are stack-allocated structs.
+
+Inside the loop:
+- `lol` is a `(u64, &str)` tuple.
+- `lol.0` is the index (starting from 1, because `EnumerateIter` increments before returning).
+- `lol.1` is a `&str` — a borrowed reference. `*lol.1` dereferences it to get the `str` value for interpolation.
+
+The **`for (x in iterable)`** loop calls `iterable.next()` on each iteration and stops when it returns `null`.
+
+## Complete source
+
+```yoyo linked_list.yoyo
+app: module = APP
+
+Node: struct::<T> = {
+    data: T,
+    next: (^Node::<T>)?
+}
+LinkedList: struct::<T> = {
+    first: (^Node::<T>)?,
+    new: fn -> This = return This{ .first = null };
+    append: fn (&mut this, value: T) = {
+        if |val| (this.first) {
+            last: mut = val;
+            //implement options as truthy values and break
+            should_loop: mut = true;
+            while (should_loop) {
+                if |nxt| (last.next) last = nxt;
+                else should_loop = false;
+            }
+            last.next = gcnew Node::<T>{ .data = value, .next = null };
+        } else {
+            this.first = gcnew Node::<T>{ .data = value, .next = null };
+        }
+    }
+}
+LinkedListIterator: struct:&::<T> impl core::Iterator::<&T> = {
+    curr: (^Node::<T>)?,
+    impl core::Iterator::<&T>
+    {
+        next: fn (&mut this) -> (&T)? = {
+            if |node| (this.curr) {
+                this.curr = node.next;
+                return &node.data;
+            }
+            else return null;
+        }
+    }
+}
+
+EnumerateIter: struct:&::<T, O> impl core::Iterator::<(u64, O)> = {
+    actual_iter: T,
+    idx: u64,
+    impl core::Iterator::<(u64, O)> {
+        next: fn (&mut this) -> (u64, O)? = {
+            if |nxt| (this.actual_iter.core::Iterator::<O>::next()) {
+                this.idx = this.idx + 1;
+                return (this.idx, nxt);
+            }
+            else return null;
+        }
+    }
+}
+
+ChainIter: struct:&::<A, B, O> impl core::Iterator::<O> = 
+{
+    first_iter: A,
+    second_iter: B,
+    impl core::Iterator::<O> {
+        next: fn (&mut this) -> O? = {
+            if |nxt| (this.first_iter.core::Iterator::<O>::next()) return nxt;
+            else return this.second_iter.core::Iterator::<O>::next();
+        }
+    }		
+}
+iter: fn::<T> (list: &LinkedList::<T>) -> LinkedListIterator::<T>
+    = return LinkedListIterator::<T> { .curr = list.first };
+
+enumerate: fn::<T: impl core::Iterator::<O>, O> (iter: T) ->
+    EnumerateIter::<T, O> = return EnumerateIter::<T, O>{.actual_iter = iter, .idx = 0};
+
+chain: fn::<A: impl core::Iterator::<O>, B: impl core::Iterator::<O>, O> 
+    (first: A, snd: B) -> ChainIter::<A, B, O> = return ChainIter::<A, B, O>{.first_iter = first, .second_iter = snd};
+main: fn = {
+    a: mut = LinkedList::<str>::new();
+    a.append("Hello");
+    a.append("World");
+    a.append("Stuff");
+    a.append("Others");
+    b: mut = LinkedList::<str>::new();
+    b.append("Second List");
+    b.append("Second List Again");
+    for (lol in a.iter().chain(b.iter()).enumerate()) {
+        app::func(&"${lol.0}: ${*lol.1}");
+    }
+}
+```
+
+## Expected output
+
+```
+1: Hello
+2: World
+3: Stuff
+4: Others
+5: Second List
+6: Second List Again
+```

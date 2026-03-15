@@ -1,0 +1,111 @@
+---
+title: "Runtime"
+description: "The coroutine scheduler powering Yoyo's async execution"
+---
+
+`Yoyo::Runtime` is a cooperative coroutine scheduler. It maintains a list of active fibers and drives them to completion, supporting both yield-to-another-fiber and time-based waiting.
+
+```cpp
+#include <yoyo/runtime.h>
+```
+
+<Note>
+  `Runtime` is embedded inside every `Engine` instance as the protected member `rt`. You do not create or manage it directly — use `Engine::execute()` to drive it and `Engine::sleep()` to yield from within a fiber.
+</Note>
+
+## Class definition
+
+```cpp
+namespace Yoyo {
+    struct Runtime {
+        using TimePoint =
+            std::chrono::time_point<std::chrono::steady_clock>;
+
+        std::vector<mco_coro*> routs;
+        std::vector<mco_coro*> dead_coros;
+        std::unordered_map<mco_coro*, bool> is_externally_owned;
+        std::vector<std::pair<mco_coro*,
+            std::variant<mco_coro*, TimePoint, std::monostate>>> waiting;
+
+        void run();
+        void add_job(mco_coro*);
+        void release_job(mco_coro*);
+    };
+}
+```
+
+## Data members
+
+<ResponseField name="routs" type="std::vector<mco_coro*>">
+  The list of currently runnable coroutines. `run()` iterates this list and resumes each one in turn.
+</ResponseField>
+
+<ResponseField name="dead_coros" type="std::vector<mco_coro*>">
+  Coroutines that have finished executing and are pending destruction. Cleaned up at the end of each scheduler tick.
+</ResponseField>
+
+<ResponseField name="is_externally_owned" type="std::unordered_map<mco_coro*, bool>">
+  Tracks whether each coroutine is owned by an external `Fiber` object. When `true`, the runtime does not free the coroutine — the owning `Fiber` destructor is responsible.
+</ResponseField>
+
+<ResponseField name="waiting" type="std::vector<std::pair<mco_coro*, std::variant<mco_coro*, TimePoint, std::monostate>>>">
+  Coroutines that are suspended waiting for one of three conditions:
+
+  - `mco_coro*` — waiting for another specific coroutine to finish
+  - `TimePoint` — waiting until a point in time (`Engine::sleep`)
+  - `std::monostate` — waiting indefinitely (manual wake-up)
+</ResponseField>
+
+## Methods
+
+### `run`
+
+```cpp
+void run();
+```
+
+Runs the scheduler loop until all coroutines in `routs` and `waiting` have finished or there is nothing left to wake. This is called internally by `Engine::execute()`.
+
+### `add_job`
+
+```cpp
+void add_job(mco_coro*);
+```
+
+Adds a coroutine to the active run queue (`routs`). Called internally when `YVMEngine::createFiber` creates a new fiber.
+
+<ParamField body="coro" type="mco_coro*">
+  A valid, previously created minicoro coroutine. Must not be `nullptr`.
+</ParamField>
+
+### `release_job`
+
+```cpp
+void release_job(mco_coro*);
+```
+
+Removes a coroutine from the scheduler and marks it for cleanup. Called by `Fiber::forget()` and `~Fiber()`.
+
+<ParamField body="coro" type="mco_coro*">
+  The coroutine to remove. If the pointer is `nullptr` this call is a no-op.
+</ParamField>
+
+## Interaction model
+
+The typical sequence for host code is:
+
+1. Create one or more `Fiber` objects via `YVMEngine::createFiber` — this calls `add_job` internally.
+2. Call `engine.execute()` — this calls `rt.run()` until all fibers complete.
+3. Extract return values from `Fiber::get<T>()` if needed.
+
+```cpp
+auto fn = engine.findFunction(mod, "myscript::main").value();
+auto fiber = engine.createFiber(fn);   // schedules the fiber
+engine.execute();                       // runs to completion
+```
+
+## See also
+
+- [Fiber](/api/fiber) — handle to an individual coroutine
+- [Engine::execute](/api/engine#execute)
+- [Engine::sleep](/api/engine#sleep)

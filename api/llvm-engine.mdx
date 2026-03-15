@@ -1,0 +1,209 @@
+---
+title: "LLVMEngine"
+description: "The LLVM ORC JIT backend for Yoyo"
+---
+
+`Yoyo::LLVMEngine` is the LLVM ORC JIT backend. It compiles Yoyo source to LLVM IR and JIT-links it via `llvm::orc::LLJIT`.
+
+```cpp
+#include <yoyo/llvm/llvm_engine.h>
+#include <yoyo/llvm/app_module.h>
+```
+
+<Note>
+  `LLVMEngine` requires LLVM as a build dependency. In the CMake build it is gated behind the `llvm_static` option. If you do not need LLVM, use [YVMEngine](/api/yvm-engine) instead.
+</Note>
+
+## Class definition
+
+```cpp
+namespace Yoyo {
+    class LLVMEngine : public Engine {
+    public:
+        llvm::orc::ThreadSafeContext    llvm_context;
+        std::unique_ptr<llvm::orc::LLJIT> jit;
+
+        LLVMAppModule* addAppModule(const std::string& name);
+        void addModule(const std::string& module_name, std::string source);
+        void compile();
+        void prepareForExecution();
+        void addStaticLibrary(std::string_view path);
+        void addDynamicLibrary(std::string_view path);
+
+        virtual void* createGlobalConstant(
+            const Type& type,
+            const std::vector<Constant>& args,
+            IRGenerator*
+        ) override;
+    };
+}
+```
+
+## Data members
+
+<ResponseField name="llvm_context" type="llvm::orc::ThreadSafeContext">
+  The thread-safe LLVM context shared across all modules in this engine. Created during construction. All LLVM IR for this engine is associated with this context.
+</ResponseField>
+
+<ResponseField name="jit" type="std::unique_ptr<llvm::orc::LLJIT>">
+  The ORC JIT instance. Initialised lazily during `compile()` / `prepareForExecution()`. Manages symbol resolution and JIT linking.
+</ResponseField>
+
+## Methods
+
+### `addAppModule`
+
+```cpp
+LLVMAppModule* addAppModule(const std::string& name);
+```
+
+Creates a new `LLVMAppModule`, registers it under `name`, and returns a raw pointer to it. The engine owns the module's lifetime.
+
+<ParamField body="name" type="const std::string&">
+  The namespace name scripts use to call host functions. Must be unique among all modules on this engine.
+</ParamField>
+
+<ResponseField name="return" type="LLVMAppModule*">
+  Pointer to the newly created app module. Valid for the lifetime of the engine.
+</ResponseField>
+
+```cpp
+Yoyo::LLVMEngine engine;
+auto* app = engine.addAppModule("host");
+app->addFunction("(x: i32) -> i32", my_fn, "double_it");
+```
+
+### `addModule`
+
+```cpp
+void addModule(const std::string& module_name, std::string source);
+```
+
+Registers a Yoyo script module. The source is stored in `engine.sources` and parsed later during `compile()`.
+
+<ParamField body="module_name" type="const std::string&">
+  A unique name for this script module. Used as the top-level namespace in Yoyo (e.g. `"myscript"` means scripts and other modules refer to its exports as `myscript::...`).
+</ParamField>
+
+<ParamField body="source" type="std::string">
+  The full Yoyo source text.
+</ParamField>
+
+```cpp
+engine.addModule("myscript", R"(
+main: fn = {
+    host::double_it(21);
+})");
+```
+
+### `compile`
+
+```cpp
+void compile();
+```
+
+Parses all script modules, runs the type checker and borrow checker, and lowers them to LLVM IR via the IR generator. Throws on compilation error.
+
+<Warning>
+  Unlike `YVMEngine::compile()`, this method does **not** return a `bool`. Compilation errors are signalled by throwing an exception. Wrap in a `try`/`catch` block if you need to handle errors gracefully.
+</Warning>
+
+```cpp
+try {
+    engine.compile();
+} catch (const std::exception& e) {
+    std::cerr << "compilation failed: " << e.what() << '\n';
+}
+```
+
+### `prepareForExecution`
+
+```cpp
+void prepareForExecution();
+```
+
+Finalises the JIT: resolves all symbols, performs JIT linking, and makes compiled functions callable. Must be called after `compile()` and before `execute()`.
+
+```cpp
+engine.compile();
+engine.prepareForExecution();
+engine.execute();
+```
+
+### `addStaticLibrary`
+
+```cpp
+void addStaticLibrary(std::string_view path);
+```
+
+Links a static archive (`.a` on Unix, `.lib` on Windows) into the JIT dylib, making its exported symbols available to JIT-compiled Yoyo code. Call before `compile()`.
+
+<ParamField body="path" type="std::string_view">
+  Filesystem path to the static library.
+</ParamField>
+
+```cpp
+engine.addStaticLibrary("/usr/local/lib/libmylib.a");
+```
+
+### `addDynamicLibrary`
+
+```cpp
+void addDynamicLibrary(std::string_view path);
+```
+
+Loads a shared library (`.so` on Unix, `.dll` on Windows) into the ORC JIT dylib, making its symbols available during JIT linking. Call before `compile()`.
+
+<ParamField body="path" type="std::string_view">
+  Filesystem path to the shared library.
+</ParamField>
+
+```cpp
+engine.addDynamicLibrary("./plugins/myplugin.so");
+```
+
+### `createGlobalConstant` (override)
+
+```cpp
+virtual void* createGlobalConstant(
+    const Type& type,
+    const std::vector<Constant>& args,
+    IRGenerator*
+) override;
+```
+
+Internal override of the `Engine` pure virtual. Materialises a compile-time constant as a global LLVM value. Not intended for direct use from host code.
+
+## Typical setup sequence
+
+```cpp
+#include <yoyo/llvm/llvm_engine.h>
+#include <yoyo/llvm/app_module.h>
+#include <iostream>
+
+void host_print(void* s) {
+    std::cout << Yoyo::Engine::viewString(s) << '\n';
+}
+
+int main() {
+    Yoyo::LLVMEngine engine;
+
+    auto* app = engine.addAppModule("app");
+    app->addFunction("(msg: &str) -> void", host_print, "print");
+
+    engine.addModule("hello", R"(
+main: fn = {
+    app::print(&"Hello from LLVM!");
+})");
+
+    engine.compile();
+    engine.prepareForExecution();
+    engine.execute();
+}
+```
+
+## See also
+
+- [Engine](/api/engine) — base class
+- [LLVMAppModule / AppModule](/api/app-module)
+- [YVMEngine](/api/yvm-engine) — the alternative bytecode backend

@@ -1,0 +1,302 @@
+---
+title: "ModuleBase"
+description: "Base class representing a Yoyo module"
+---
+
+`Yoyo::ModuleBase` is the base class for every module — both script modules loaded from Yoyo source and app modules that expose C++ code. It holds all declaration tables that the compiler resolves names against.
+
+```cpp
+#include <yoyo/module.h>
+```
+
+## Class definition
+
+```cpp
+namespace Yoyo {
+    class ModuleBase {
+    public:
+        struct FunctionDetails { ... };
+
+        virtual ~ModuleBase() = default;
+
+        ModuleOverloadDetails overloads;
+        Engine* engine;
+        std::unordered_map<std::string, ModuleBase*> modules;
+        std::string module_hash;
+
+        // Declaration tables
+        std::unordered_map<std::string, std::vector<FunctionDetails>> functions;
+        std::unordered_map<std::string, std::vector<std::pair<std::string,
+            std::unique_ptr<ClassDeclaration>>>> classes;
+        std::unordered_map<std::string, std::vector<std::unique_ptr<UnionDeclaration>>> unions;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<GenericFunctionDeclaration>>> generic_fns;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<InterfaceDeclaration>>> interfaces;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<GenericAliasDeclaration>>> generic_aliases;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<GenericInterfaceDeclaration>>> generic_interfaces;
+        std::unordered_map<std::string,
+            std::unordered_map<std::string, Type>> aliases;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<GenericClassDeclaration>>> generic_classes;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<EnumDeclaration>>> enums;
+        std::unordered_map<std::string,
+            std::vector<std::tuple<Type, std::string,
+                std::variant<Constant, ConstantDeclaration*>>>> constants;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<UnionDeclaration>>> generic_unions;
+        std::unordered_map<std::string,
+            std::vector<std::unique_ptr<MacroDeclaration>>> macros;
+
+        // Lookup methods
+        std::pair<std::string, FunctionDetails*>
+            findFunction(const std::string& block, const std::string& name);
+        // ... (see methods section)
+    };
+}
+```
+
+## Nested type: `FunctionDetails`
+
+<Expandable title="FunctionDetails struct">
+
+```cpp
+struct FunctionDetails {
+    std::string name;
+    FunctionSignature sig;
+    std::vector<Attribute> attributes;
+    bool is_private() const;
+};
+```
+
+<ResponseField name="name" type="std::string">
+  The unmangled function name.
+</ResponseField>
+
+<ResponseField name="sig" type="FunctionSignature">
+  The parsed signature, including return type and parameter list. `FunctionSignature` is defined in `<yoyo/func_sig.h>` and contains a `returnType` (`Type`), a `return_is_ref` flag, and a `std::vector<FunctionParameter>`.
+</ResponseField>
+
+<ResponseField name="attributes" type="std::vector<Attribute>">
+  Compiler attributes attached to the function declaration.
+</ResponseField>
+
+<ResponseField name="is_private()" type="bool">
+  Returns `true` when the function does **not** have a `@public` attribute — i.e., it is not exported for cross-module use.
+</ResponseField>
+
+</Expandable>
+
+## Data members
+
+<ResponseField name="overloads" type="ModuleOverloadDetails">
+  Operator overload tables for binary and unary operators defined in this module.
+</ResponseField>
+
+<ResponseField name="engine" type="Engine*">
+  Back-pointer to the engine that owns this module.
+</ResponseField>
+
+<ResponseField name="modules" type="std::unordered_map<std::string, ModuleBase*>">
+  Submodules imported into this module, keyed by their alias name as seen from this module's scope.
+</ResponseField>
+
+<ResponseField name="module_hash" type="std::string">
+  A unique hash string that identifies this module's block scope. Used internally to mangle symbol names.
+</ResponseField>
+
+## Declaration tables
+
+Each table maps a **block hash** (scope identifier) to a list of declarations. The outer key is always a block-scope hash produced during compilation.
+
+<ResponseField name="functions" type="std::unordered_map<std::string, std::vector<FunctionDetails>>">
+  Non-generic free functions declared in this module.
+</ResponseField>
+
+<ResponseField name="classes" type="std::unordered_map<std::string, std::vector<std::pair<std::string, std::unique_ptr<ClassDeclaration>>>>">
+  Concrete (non-generic) class declarations. The inner `pair` holds the mangled block hash and the declaration node.
+</ResponseField>
+
+<ResponseField name="unions" type="std::unordered_map<std::string, std::vector<std::unique_ptr<UnionDeclaration>>>">
+  Concrete union declarations.
+</ResponseField>
+
+<ResponseField name="generic_fns" type="std::unordered_map<std::string, std::vector<std::unique_ptr<GenericFunctionDeclaration>>>">
+  Generic (templated) function declarations.
+</ResponseField>
+
+<ResponseField name="interfaces" type="std::unordered_map<std::string, std::vector<std::unique_ptr<InterfaceDeclaration>>>">
+  Concrete interface declarations.
+</ResponseField>
+
+<ResponseField name="generic_aliases" type="std::unordered_map<std::string, std::vector<std::unique_ptr<GenericAliasDeclaration>>>">
+  Generic type alias declarations.
+</ResponseField>
+
+<ResponseField name="generic_interfaces" type="std::unordered_map<std::string, std::vector<std::unique_ptr<GenericInterfaceDeclaration>>>">
+  Generic interface declarations.
+</ResponseField>
+
+<ResponseField name="aliases" type="std::unordered_map<std::string, std::unordered_map<std::string, Type>>">
+  Concrete type aliases. The outer key is the block hash; the inner map goes from alias name to the resolved `Type`.
+</ResponseField>
+
+<ResponseField name="generic_classes" type="std::unordered_map<std::string, std::vector<std::unique_ptr<GenericClassDeclaration>>>">
+  Generic class declarations.
+</ResponseField>
+
+<ResponseField name="enums" type="std::unordered_map<std::string, std::vector<std::unique_ptr<EnumDeclaration>>>">
+  Enum declarations.
+</ResponseField>
+
+<ResponseField name="constants" type="std::unordered_map<std::string, std::vector<std::tuple<Type, std::string, std::variant<Constant, ConstantDeclaration*>>>>">
+  Module-level constants. Each entry is a tuple of the constant's `Type`, its name, and either a compile-time `Constant` value or a pointer to the declaration node for lazy evaluation.
+</ResponseField>
+
+<ResponseField name="generic_unions" type="std::unordered_map<std::string, std::vector<std::unique_ptr<UnionDeclaration>>>">
+  Generic union declarations.
+</ResponseField>
+
+<ResponseField name="macros" type="std::unordered_map<std::string, std::vector<std::unique_ptr<MacroDeclaration>>>">
+  Macro declarations defined in this module.
+</ResponseField>
+
+## Lookup methods
+
+All lookup methods take a `block` (scope hash string) and a `name`, and search upward through parent scopes.
+
+### `findFunction`
+
+```cpp
+std::pair<std::string, FunctionDetails*>
+    findFunction(const std::string& block, const std::string& name);
+```
+
+<ParamField body="block" type="const std::string&">
+  The scope hash to start the search from.
+</ParamField>
+
+<ParamField body="name" type="const std::string&">
+  The unmangled function name to look up.
+</ParamField>
+
+<ResponseField name="return" type="std::pair<std::string, FunctionDetails*>">
+  The resolved block hash and a pointer to the matching `FunctionDetails`. The pointer is `nullptr` if not found.
+</ResponseField>
+
+### `findGenericFn`
+
+```cpp
+std::pair<std::string, GenericFunctionDeclaration*>
+    findGenericFn(const std::string& block, const std::string& name);
+```
+
+Looks up a generic function declaration.
+
+### `findAlias`
+
+```cpp
+Type* findAlias(const std::string& block, const std::string& name);
+```
+
+<ResponseField name="return" type="Type*">
+  Pointer to the resolved alias `Type`, or `nullptr` if not found.
+</ResponseField>
+
+### `findGenericAlias`
+
+```cpp
+std::pair<std::string, GenericAliasDeclaration*>
+    findGenericAlias(const std::string& block, const std::string& name);
+```
+
+### `findGenericClass`
+
+```cpp
+std::pair<std::string, GenericClassDeclaration*>
+    findGenericClass(const std::string& block, const std::string& name);
+```
+
+### `findInterface`
+
+```cpp
+std::pair<std::string, InterfaceDeclaration*>
+    findInterface(const std::string& block, const std::string& name);
+```
+
+### `findGenericInterface`
+
+```cpp
+std::pair<std::string, GenericInterfaceDeclaration*>
+    findGenericInterface(const std::string& block, const std::string& name);
+```
+
+### `findEnum`
+
+```cpp
+std::pair<std::string, EnumDeclaration*>
+    findEnum(const std::string& block, const std::string& name);
+```
+
+### `findMacro`
+
+```cpp
+MacroDeclaration* findMacro(const std::string& block, const std::string& name);
+```
+
+<ResponseField name="return" type="MacroDeclaration*">
+  Pointer to the macro declaration, or `nullptr` if not found.
+</ResponseField>
+
+### `findUnion`
+
+```cpp
+std::pair<std::string, UnionDeclaration*>
+    findUnion(const std::string& block, const std::string& name);
+```
+
+### `findClass`
+
+```cpp
+std::pair<std::string,
+    std::pair<std::string, std::unique_ptr<ClassDeclaration>>*>
+findClass(const std::string& block, const std::string& name);
+```
+
+### `findConst`
+
+```cpp
+std::pair<std::string,
+    std::tuple<Type, std::string,
+        std::variant<Constant, ConstantDeclaration*>>*>
+findConst(const std::string& block, const std::string& name);
+```
+
+### `hashOf`
+
+```cpp
+std::optional<std::string>
+    hashOf(const std::string& base_block, const std::string& name);
+```
+
+Returns the mangled block hash for a named declaration starting from `base_block`.
+
+<ParamField body="base_block" type="const std::string&">
+  The scope hash to begin searching from.
+</ParamField>
+
+<ParamField body="name" type="const std::string&">
+  Name of the declaration whose hash is requested.
+</ParamField>
+
+<ResponseField name="return" type="std::optional<std::string>">
+  The block hash, or `std::nullopt` if no declaration with that name is visible from `base_block`.
+</ResponseField>
+
+## See also
+
+- [AppModule](/api/app-module) — registering host C++ declarations
+- [Engine](/api/engine) — the `modules` map that owns `ModuleBase` instances

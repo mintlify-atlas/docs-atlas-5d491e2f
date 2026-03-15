@@ -1,0 +1,215 @@
+---
+title: "AppModule"
+description: "Registering host C++ functions, enums, and classes for use in scripts"
+---
+
+An app module is a named bridge between your C++ host application and Yoyo scripts. Create one with `engine.addAppModule(name)` before calling `compile()`, then register functions, enums, and classes on the returned pointer.
+
+The module name becomes the namespace scripts use to call your code:
+
+```cpp
+auto* app = engine.addAppModule("app");
+// Scripts call: app::my_function(...)
+```
+
+<Tabs>
+  <Tab title="LLVM">
+    ```cpp
+    #include <yoyo/llvm/llvm_engine.h>
+    #include <yoyo/llvm/app_module.h>
+
+    Yoyo::LLVMEngine engine;
+    Yoyo::LLVMAppModule* app = engine.addAppModule("app");
+    ```
+  </Tab>
+  <Tab title="YVM">
+    ```cpp
+    #include <yoyo/yvm/yvm_engine.h>
+    #include <yoyo/yvm/app_module.h>
+
+    Yoyo::YVMEngine engine;
+    Yoyo::YVMAppModule* app = engine.addAppModule("app");
+    ```
+  </Tab>
+</Tabs>
+
+`LLVMAppModule` and `YVMAppModule` expose the same three registration methods. The examples below apply to both.
+
+<Note>
+  All registration calls must happen **before** `engine.compile()`. Registering functions after compilation has no effect.
+</Note>
+
+## `addFunction`
+
+```cpp
+template<typename R, typename... Args>
+Result addFunction(std::string sig_str, R(*func)(Args...), std::string name);
+```
+
+Registers a C++ function pointer so Yoyo scripts can call it by `name`.
+
+<ParamField body="sig_str" type="std::string">
+  A Yoyo function signature string, parsed with the same parser used for `.yoyo` source files.
+
+  Format: `"(param_name: type, ...) -> return_type"`
+
+  Examples:
+  - `"(a: i32, b: i32) -> i32"`
+  - `"(msg: &str) -> void"`
+  - `"() -> bool"`
+</ParamField>
+
+<ParamField body="func" type="R(*)(Args...)">
+  A non-null C function pointer. Lambdas must be captureless (convertible to a plain function pointer).
+</ParamField>
+
+<ParamField body="name" type="std::string">
+  The name the function is visible under inside Yoyo scripts. Scripts call it as `module_name::name`.
+</ParamField>
+
+<ResponseField name="return" type="Yoyo::Result">
+  See [Result](/api/result).
+</ResponseField>
+
+### Type mapping
+
+| Yoyo type | C++ type |
+|-----------|----------|
+| `i8` | `int8_t` |
+| `i16` | `int16_t` |
+| `i32` | `int32_t` |
+| `i64` | `int64_t` |
+| `u8` | `uint8_t` |
+| `u16` | `uint16_t` |
+| `u32` | `uint32_t` |
+| `u64` | `uint64_t` |
+| `f32` | `float` |
+| `f64` | `double` |
+| `bool` | `bool` |
+| `&str` | `void*` (pass to `Engine::viewString`) |
+| `str` | `void*` (output pointer when sret) |
+| `ptr` | `void*` |
+| `void` | `void` |
+
+### `should_sret` and output pointers
+
+When the Yoyo return type is a value type that must be returned via a hidden pointer (for example `str` or any struct), the engine prepends an extra `void*` to the C++ parameter list and requires the C++ return type to be `void`. You write the result into that pointer.
+
+<Warning>
+  If the return type requires `should_sret`, the C++ template parameter count must include the extra output pointer. A mismatch returns `Result::ParameterCountMismatch`.
+</Warning>
+
+```cpp
+// Yoyo signature: "() -> str"
+// The extra void* receives an uninitialised YoyoString to fill in.
+void get_greeting(void* out) {
+    struct YoyoString { char* text; uint64_t size; uint64_t capacity; };
+    auto* s = reinterpret_cast<YoyoString*>(out);
+    const char* msg = "Hello from C++";
+    size_t len = strlen(msg);
+    s->text = static_cast<char*>(malloc(len));
+    s->size = s->capacity = len;
+    memcpy(s->text, msg, len);
+}
+auto r = app->addFunction("() -> str", get_greeting, "get_greeting");
+```
+
+### Examples
+
+```cpp
+// Simple arithmetic
+int32_t add(int32_t a, int32_t b) { return a + b; }
+auto r1 = app->addFunction("(a: i32, b: i32) -> i32", add, "add");
+
+// Receive a Yoyo string reference
+int32_t print_str(void* s) {
+    std::cout << Yoyo::Engine::viewString(s) << '\n';
+    return 0;
+}
+auto r2 = app->addFunction("(x: &str) -> i32", print_str, "print");
+
+// Captureless lambda
+auto r3 = app->addFunction(
+    "() -> i32",
+    static_cast<int32_t(*)()>([]() -> int32_t { return 42; }),
+    "get_answer"
+);
+```
+
+## `addEnum`
+
+```cpp
+Result addEnum(std::string enum_name,
+               std::unordered_map<std::string, int32_t> values);
+```
+
+Registers a C++ integer enum so scripts can reference its variants as `module::EnumName::Variant`.
+
+<ParamField body="enum_name" type="std::string">
+  The name the enum is known by inside Yoyo scripts.
+</ParamField>
+
+<ParamField body="values" type="std::unordered_map<std::string, int32_t>">
+  A map from variant name to integer value. All integer values must be unique.
+</ParamField>
+
+<ResponseField name="return" type="Yoyo::Result">
+  `Result::DuplicateEnumValue` if two entries share the same integer; `Result::Success` otherwise.
+</ResponseField>
+
+```cpp
+auto r = app->addEnum("Color", {
+    {"Red",   0},
+    {"Green", 1},
+    {"Blue",  2},
+});
+// Yoyo: let c = app::Color::Red;
+```
+
+## `addClass`
+
+```cpp
+Result addClass(std::string class_name,
+                std::vector<ClassVariable> variables,
+                Ownership ownership,
+                std::string block_hash);
+```
+
+Registers a C++ struct/class layout so Yoyo scripts can read and write its fields.
+
+<ParamField body="class_name" type="std::string">
+  The name scripts use to refer to this class.
+</ParamField>
+
+<ParamField body="variables" type="std::vector<ClassVariable>">
+  Field descriptors. `ClassVariable` is defined in `<yoyo/class_entry.h>`:
+
+  ```cpp
+  struct ClassVariable {
+      std::string name;                   // field name
+      Type type;                          // Yoyo type
+      bool is_static;                     // static class variable
+      AccessSpecifier access;             // Public, Private, or Module
+      std::vector<Attribute> attributes;  // attached attributes
+  };
+  ```
+</ParamField>
+
+<ParamField body="ownership" type="Ownership">
+  The memory ownership semantics Yoyo applies to instances of this class.
+</ParamField>
+
+<ParamField body="block_hash" type="std::string">
+  A unique string that identifies the class's scope. Must be consistent between calls; used to mangle the class name.
+</ParamField>
+
+<ResponseField name="return" type="Yoyo::Result">
+  See [Result](/api/result).
+</ResponseField>
+
+## See also
+
+- [Result](/api/result) — return codes
+- [LLVMEngine::addAppModule](/api/llvm-engine)
+- [YVMEngine::addAppModule](/api/yvm-engine)
+- [Engine::viewString](/api/engine#viewstring-static)

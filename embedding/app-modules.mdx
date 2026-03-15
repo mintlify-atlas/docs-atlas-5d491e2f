@@ -1,0 +1,233 @@
+---
+title: "App modules"
+description: "Exposing C++ functions, enums, and classes to Yoyo scripts"
+---
+
+App modules are the bridge between your C++ host application and Yoyo scripts. Create one with `engine.addAppModule(name)`, then register functions, enums, and classes on the returned pointer before calling `engine.compile()`.
+
+The module name you choose becomes the namespace scripts use to call your code:
+
+```
+// C++: engine.addAppModule("app")  ->  app->addFunction(..., "print")
+// Yoyo:  app::print(&"hello");
+```
+
+## The `Result` enum
+
+All registration calls return `Yoyo::Result` to let you detect misconfiguration early.
+
+<AccordionGroup>
+  <Accordion title="Result::Success">
+    The function, enum, or class was registered without errors.
+  </Accordion>
+  <Accordion title="Result::NullParameter">
+    The function pointer passed to `addFunction` was `nullptr`. Every registered function must point to a valid callable.
+  </Accordion>
+  <Accordion title="Result::InvalidSignature">
+    The signature string could not be parsed. Check for syntax errors in the Yoyo type notation (e.g. missing `->`, unknown type names).
+  </Accordion>
+  <Accordion title="Result::ParameterCountMismatch">
+    The number of C++ template parameters `Args...` does not match the number of parameters in the signature string. Remember: if the return type requires `should_sret` (structs returned by value), an extra `void*` output-pointer parameter is prepended to the C++ argument list.
+  </Accordion>
+  <Accordion title="Result::ReturnTypeMismatch">
+    When the return type requires `should_sret`, the C++ function must return `void` (the actual value is written through the first pointer argument). Any other return type triggers this error.
+  </Accordion>
+  <Accordion title="Result::ParameterTypeMismatch">
+    A C++ parameter type is incompatible with the corresponding Yoyo type in the signature.
+  </Accordion>
+  <Accordion title="Result::DuplicateEnumValue">
+    Two entries in the `values` map passed to `addEnum` share the same integer value.
+  </Accordion>
+</AccordionGroup>
+
+## `addFunction`
+
+```cpp
+template<typename R, typename... Args>
+Result addFunction(std::string sig_str, R(*func)(Args...), std::string name);
+```
+
+### Signature string format
+
+The first argument is a Yoyo function signature written as a string. The parser accepts the same syntax used inside `.yoyo` source files:
+
+```
+"(param_name: type, ...) -> return_type"
+```
+
+Parameter names are required. The return type follows `->`. Use `void` for functions that do not return a value.
+
+| Yoyo type | C++ type |
+|-----------|----------|
+| `i32` | `int32_t` |
+| `i64` | `int64_t` |
+| `u32` | `uint32_t` |
+| `u64` | `uint64_t` |
+| `f32` | `float` |
+| `f64` | `double` |
+| `bool` | `bool` |
+| `&str` | `void*` (use `Engine::viewString`) |
+| `str` | `void*` (output pointer when sret) |
+| `void` | `void` |
+
+### `should_sret` and output pointers
+
+When the Yoyo return type is a value type that must be returned via a hidden pointer (e.g. `str`, structs), the engine prepends an extra `void*` to the C++ parameter list and expects the C++ return type to be `void`. You write the result into that pointer.
+
+```cpp
+// Yoyo signature: "() -> str"
+// C++ receives a void* pointing to an uninitialised YoyoString;
+// you fill it in.
+void get_greeting(void* out) {
+    struct YoyoString { char* text; uint64_t size; uint64_t capacity; };
+    auto* s = reinterpret_cast<YoyoString*>(out);
+    const char* msg = "Hello from C++";
+    size_t len = strlen(msg);
+    s->text = static_cast<char*>(malloc(len));
+    s->size = len;
+    s->capacity = len;
+    memcpy(s->text, msg, len);
+}
+
+auto result = app->addFunction("() -> str", get_greeting, "get_greeting");
+```
+
+### Examples
+
+```cpp
+// Simple integer function
+int32_t add(int32_t a, int32_t b) { return a + b; }
+auto r1 = app->addFunction("(a: i32, b: i32) -> i32", add, "add");
+
+// Reading a Yoyo string argument
+int32_t print_str(void* s) {
+    std::cout << Yoyo::Engine::viewString(s) << '\n';
+    return 0;
+}
+auto r2 = app->addFunction("(x: &str) -> i32", print_str, "print");
+
+// Boolean assertion (used in tests)
+void assert_fn(bool cond, void* msg) {
+    if (!cond)
+        std::cerr << "assertion failed: " << Yoyo::Engine::viewString(msg) << '\n';
+}
+auto r3 = app->addFunction("(x: bool, y: &str) -> void", assert_fn, "assert");
+
+// Lambda (must be convertible to a plain function pointer)
+auto r4 = app->addFunction(
+    "() -> i32",
+    static_cast<int32_t(*)()>([]() -> int32_t { return 42; }),
+    "get_answer"
+);
+```
+
+## `addEnum`
+
+```cpp
+Result addEnum(std::string enum_name,
+               std::unordered_map<std::string, int32_t> values);
+```
+
+Registers a C++ enum so scripts can reference its values by name using `module::EnumName::Variant`.
+
+```cpp
+auto r = app->addEnum("Color", {
+    {"Red",   0},
+    {"Green", 1},
+    {"Blue",  2},
+});
+// Yoyo: app::Color::Red
+```
+
+All values must be unique; duplicate integers return `Result::DuplicateEnumValue`.
+
+## `addClass`
+
+```cpp
+Result addClass(std::string class_name,
+                std::vector<ClassVariable> variables,
+                Ownership ownership,
+                std::string block_hash);
+```
+
+Registers a C++ struct/class layout so Yoyo scripts can interact with its fields.
+
+`ClassVariable` is defined in `<yoyo/class_entry.h>`:
+
+```cpp
+struct ClassVariable {
+    std::string name;
+    Type type;
+    bool is_static;
+    AccessSpecifier access; // Public, Private, or Module
+    std::vector<Attribute> attributes;
+};
+```
+
+## Full example
+
+```cpp
+#include <iostream>
+#include <cstring>
+#include <yoyo/yvm/yvm_engine.h>
+#include <yoyo/yvm/app_module.h>
+
+// Matches Yoyo's internal string layout
+struct YoyoString {
+    char*    text;
+    uint64_t size;
+    uint64_t capacity;
+};
+
+// Called from Yoyo as:  app::print(&some_str)
+int32_t host_print(void* str_ptr) {
+    std::string_view sv = Yoyo::Engine::viewString(str_ptr);
+    std::cout << sv << '\n';
+    return 0;
+}
+
+// Called from Yoyo as:  app::make_greeting()  (returns str)
+void host_make_greeting(void* out) {
+    const char* msg = "Greetings from the host!";
+    size_t len = std::strlen(msg);
+    auto* s = reinterpret_cast<YoyoString*>(out);
+    s->text = static_cast<char*>(std::malloc(len));
+    s->size = len;
+    s->capacity = len;
+    std::memcpy(s->text, msg, len);
+}
+
+int main() {
+    Yoyo::YVMEngine engine;
+
+    auto* app = engine.addAppModule("app");
+
+    // Register functions — check results in production code
+    auto r1 = app->addFunction("(x: &str) -> i32", host_print, "print");
+    auto r2 = app->addFunction("() -> str", host_make_greeting, "make_greeting");
+    auto r3 = app->addEnum("Status", {{"Ok", 0}, {"Err", 1}});
+
+    assert(r1 == Yoyo::Result::Success);
+    assert(r2 == Yoyo::Result::Success);
+    assert(r3 == Yoyo::Result::Success);
+
+    std::string source = R"(
+main: fn = {
+    greeting := app::make_greeting();
+    app::print(&greeting);
+    status := app::Status::Ok;
+})"; 
+
+    auto* mod = engine.addModule("demo", source);
+    if (!engine.compile()) return 1;
+    engine.prepareForExecution();
+
+    auto fn = engine.findFunction(mod, "demo::main").value();
+    auto fiber = engine.createFiber(fn);
+    engine.execute();
+}
+```
+
+<Note>
+All `addFunction`, `addEnum`, and `addClass` calls must happen **before** `engine.compile()`. Registering host functions after compilation has no effect.
+</Note>

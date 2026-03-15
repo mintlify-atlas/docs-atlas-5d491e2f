@@ -1,0 +1,89 @@
+---
+title: "Result enum"
+description: "Return codes from AppModule registration functions"
+---
+
+`Yoyo::Result` is returned by all three `AppModule` registration methods — `addFunction`, `addEnum`, and `addClass` — to report success or a specific configuration error.
+
+```cpp
+#include <yoyo/llvm/app_module.h>   // or yoyo/yvm/app_module.h
+```
+
+## Definition
+
+```cpp
+namespace Yoyo {
+    enum class Result {
+        Success,
+        NullParameter,
+        InvalidSignature,
+        ParameterCountMismatch,
+        ReturnTypeMismatch,
+        ParameterTypeMismatch,
+        DuplicateEnumValue,
+    };
+}
+```
+
+## Values
+
+<ResponseField name="Success">
+  The operation completed without errors. The function, enum, or class has been registered.
+</ResponseField>
+
+<ResponseField name="NullParameter">
+  The function pointer passed to `addFunction` was `nullptr`. Every registered function must point to a valid callable.
+</ResponseField>
+
+<ResponseField name="InvalidSignature">
+  The signature string could not be parsed. Common causes:
+  - Missing `->` between parameters and return type
+  - Unknown type name (use Yoyo type names, not C++ names: `i32` not `int`)
+  - Syntax error in the parameter list
+</ResponseField>
+
+<ResponseField name="ParameterCountMismatch">
+  The number of C++ template arguments `Args...` does not match the number of parameters in the parsed signature. Remember: if the return type requires `should_sret` (e.g. `str` or structs returned by value), an extra `void*` output-pointer is prepended to the C++ parameter list and must be counted.
+</ResponseField>
+
+<ResponseField name="ReturnTypeMismatch">
+  The return type is inconsistent with what the signature requires. Specifically: when the Yoyo return type requires `should_sret`, the C++ function must return `void`. Any non-`void` return type in that case triggers this error.
+</ResponseField>
+
+<ResponseField name="ParameterTypeMismatch">
+  A C++ parameter type is incompatible with the corresponding Yoyo type in the signature string.
+</ResponseField>
+
+<ResponseField name="DuplicateEnumValue">
+  Two entries in the `values` map passed to `addEnum` have the same integer value. All variant integers must be unique.
+</ResponseField>
+
+## Handling results
+
+```cpp
+auto result = app->addFunction("(x: &str) -> void", my_fn, "print");
+if (result != Yoyo::Result::Success) {
+    // inspect result and handle the error
+    switch (result) {
+    case Yoyo::Result::NullParameter:
+        std::cerr << "null function pointer\n"; break;
+    case Yoyo::Result::InvalidSignature:
+        std::cerr << "bad signature string\n"; break;
+    case Yoyo::Result::ParameterCountMismatch:
+        std::cerr << "wrong number of C++ parameters\n"; break;
+    case Yoyo::Result::ReturnTypeMismatch:
+        std::cerr << "return type mismatch (sret)\n"; break;
+    case Yoyo::Result::ParameterTypeMismatch:
+        std::cerr << "parameter type mismatch\n"; break;
+    default: break;
+    }
+}
+```
+
+<Note>
+  All registration errors are detected at setup time (before `compile()`), so they can be handled as fatal assertions in most embeddings. Use `assert(result == Yoyo::Result::Success)` during development to catch misconfiguration early.
+</Note>
+
+## See also
+
+- [AppModule](/api/app-module) — the registration methods that return `Result`

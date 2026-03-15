@@ -1,0 +1,160 @@
+---
+title: "Fiber"
+description: "A handle to a running Yoyo coroutine"
+---
+
+`Yoyo::Fiber` is a move-only RAII handle to a coroutine that has been scheduled on the `Runtime`. It is created by `YVMEngine::createFiber` and automatically releases the coroutine when destroyed.
+
+```cpp
+#include <yoyo/runtime.h>
+```
+
+## Class definition
+
+```cpp
+namespace Yoyo {
+    struct Fiber {
+        void*     parameters;
+        void*     return_val;
+        mco_coro* coro;
+        Runtime*  rt;
+
+        Fiber(void* param, void* ret_val, mco_coro* coro, Runtime* rt);
+        Fiber(const Fiber&) = delete;
+
+        template<typename T>
+        T get();
+
+        void forget();
+        ~Fiber();
+    };
+}
+```
+
+## Data members
+
+<ResponseField name="parameters" type="void*">
+  Pointer to the block of memory that holds the function's input arguments. Layout matches the parameter struct described by `FunctionTy::params`.
+</ResponseField>
+
+<ResponseField name="return_val" type="void*">
+  Pointer to the storage area where the coroutine writes its return value. Read by `get<T>()`.
+</ResponseField>
+
+<ResponseField name="coro" type="mco_coro*">
+  The underlying minicoro coroutine. Set to `nullptr` after `forget()` is called (or after `get<T>()`, which calls `forget()` internally).
+</ResponseField>
+
+<ResponseField name="rt" type="Runtime*">
+  The scheduler that owns this coroutine.
+</ResponseField>
+
+## Constructor
+
+### `Fiber(void*, void*, mco_coro*, Runtime*)`
+
+```cpp
+Fiber(void* param, void* ret_val, mco_coro* coro, Runtime* rt);
+```
+
+Normally called only by `YVMEngine::createFiber`. All four parameters are set directly and the coroutine is assumed to have already been added to the runtime's run queue.
+
+<ParamField body="param" type="void*">
+  Pointer to the parameter block.
+</ParamField>
+
+<ParamField body="ret_val" type="void*">
+  Pointer to the return-value storage.
+</ParamField>
+
+<ParamField body="coro" type="mco_coro*">
+  The coroutine handle.
+</ParamField>
+
+<ParamField body="rt" type="Runtime*">
+  The scheduler to release the coroutine to when the fiber is destroyed.
+</ParamField>
+
+<Warning>
+  `Fiber` is **not copyable** — the copy constructor is deleted. Move it or keep it in place.
+</Warning>
+
+## Methods
+
+### `get<T>`
+
+```cpp
+template<typename T>
+T get();
+```
+
+Moves the return value out of `return_val` storage, calls `forget()` to release the coroutine, and returns the value.
+
+<Warning>
+  `get<T>()` calls `forget()` internally. Do **not** call `forget()` before or after `get<T>()` — the coroutine will have already been released.
+</Warning>
+
+<Warning>
+  Call `get<T>()` only after `engine.execute()` has returned. Reading the return value before the coroutine finishes is undefined behaviour.
+</Warning>
+
+```cpp
+auto fn = engine.findFunction(mod, "myscript::add").value();
+auto fiber = engine.createFiber(fn);
+engine.execute();
+int32_t result = fiber.get<int32_t>();
+```
+
+### `forget`
+
+```cpp
+void forget();
+```
+
+Releases the coroutine back to the runtime (calls `rt->release_job(coro)`) and sets `coro` to `nullptr`. After this call the fiber is inert and its destructor is a no-op.
+
+Use `forget()` when you do not need the return value and want to explicitly release resources before the `Fiber` goes out of scope.
+
+```cpp
+auto fiber = engine.createFiber(fn);
+engine.execute();
+fiber.forget(); // discard return value, release coroutine
+```
+
+## Destructor
+
+```cpp
+~Fiber();
+```
+
+If `coro` is not `nullptr`, calls `rt->release_job(coro)`. Safe to call at any time — if `forget()` or `get<T>()` was already called, the destructor is a no-op.
+
+## Usage pattern
+
+```cpp
+// 1. Look up the compiled function
+auto fn_opt = engine.findFunction(mod, "myscript::compute");
+if (!fn_opt) { /* handle error */ }
+
+// 2. Create a fiber — this schedules it on the runtime
+Yoyo::Fiber fiber = engine.createFiber(*fn_opt);
+
+// 3. Run until completion
+engine.execute();
+
+// 4a. Retrieve the return value (releases the coroutine)
+int32_t result = fiber.get<int32_t>();
+
+// --- OR ---
+
+// 4b. Discard the return value
+// fiber.forget();
+// (or just let the Fiber destructor run)
+```
+
+## See also
+
+- [YVMEngine::createFiber](/api/yvm-engine#createfiber)
+- [YVMEngine::findFunction](/api/yvm-engine#findfunction)
+- [Runtime](/api/runtime)
+- [Engine::execute](/api/engine#execute)

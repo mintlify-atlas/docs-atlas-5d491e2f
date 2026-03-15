@@ -1,0 +1,101 @@
+---
+title: "Introduction"
+description: "What is Yoyo Lang and why use it"
+---
+
+<Note>
+  Yoyo is a research language and this implementation is very far from production-ready. APIs and language features will change without notice.
+</Note>
+
+Yoyo is a statically typed, JIT-compiled scripting language designed to be embedded in C++20 applications. It provides memory safety through a borrow checker — the same compile-time aliasing discipline used by Rust — without requiring a separate runtime garbage collector for stack-allocated values. A conservative garbage collector (BDW-GC) handles heap-allocated values created with `gcnew`.
+
+## Two execution backends
+
+Yoyo ships two independent backends. You choose one (or both) at build time via the `executor` Meson option.
+
+<Columns cols={2}>
+  <Card title="YVM" icon="cpu">
+    A built-in bytecode virtual machine. No external toolchain dependency. Ships as a Git submodule (`subprojects/yoyo-vm`). Also requires `libffi` for native call marshalling. This is the default backend.
+  </Card>
+  <Card title="LLVM" icon="bolt">
+    Compiles to native machine code via LLVM's ORC JIT (`LLJIT`). Produces faster execution at the cost of a mandatory LLVM installation. Uses `llvm::orc::ThreadSafeContext` and `llvm::orc::LLJIT` internally.
+  </Card>
+</Columns>
+
+Both backends share the same frontend (scanner, parser, type checker, borrow checker, IR generator) and the same host-facing C++ API. You can switch backends by changing a single build flag.
+
+## Key differentiators
+
+| Feature | Yoyo | Lua | CPython (embedded) |
+|---|---|---|---|
+| Static typing | Yes | No (LuaJIT has limited annotations) | No (type hints are advisory) |
+| Borrow checker | Yes | No | No |
+| Memory safety for stack values | Compile-time | Manual | Reference-counted |
+| Native C++20 host API | Yes | C API with manual stack | C API with manual ref counts |
+| JIT compilation | LLVM ORC or bytecode VM | LuaJIT optional | No |
+| Heap GC | BDW-GC (conservative) | Stop-the-world | CPython GC |
+
+The borrow checker catches aliasing bugs — double-free, use-after-move, simultaneous mutable aliases — at script compile time rather than at runtime.
+
+## Architecture
+
+Every script goes through this pipeline before execution:
+
+```
+Source text
+    └─► Scanner          (tokenisation)
+    └─► Parser           (Pratt parser, Parselet-based)
+    └─► AST
+    └─► Type checker     (expression_type_checker, overload resolution)
+    └─► Borrow checker   (CFG-based lifetime analysis)
+    └─► IR generator     (ir_gen — backend-agnostic IR)
+    └─► Backend
+            ├─ YVM       (yvm/ir_gen.cpp → bytecode)
+            └─ LLVM      (llvm/ir_gen.cpp → LLVM IR → ORC JIT → native code)
+```
+
+The `Engine` base class owns the module map and the `Runtime`, which schedules coroutines (via [minicoro](https://github.com/edubart/minicoro)). `YVMEngine` and `LLVMEngine` extend `Engine` with backend-specific compilation and execution logic.
+
+Host code exposes native functions to scripts through `YVMAppModule` or `LLVMAppModule`, which wrap a C++ function pointer and a Yoyo type-signature string parsed at registration time.
+
+## Syntax overview
+
+Yoyo's syntax is heavily inspired by [cppfront](https://github.com/hsutter/cppfront). All declarations follow the unified form:
+
+```
+name: kind = value;
+```
+
+```yoyo
+// Variable
+counter: mut i32 = 0;
+
+// Function (block implicit when single statement)
+add: fn(a: i32, b: i32) -> i32 = return a + b;
+
+// Struct
+Point: struct = {
+    x: i32,
+    y: i32,
+}
+
+// Generic function
+identity: fn::<T>(val: T) -> T = return val;
+```
+
+## When to use Yoyo
+
+- **Game scripting** — expose entity, physics, and audio APIs to Yoyo scripts; the borrow checker prevents scripts from creating dangling references into host-owned memory.
+- **Plugin systems** — load Yoyo modules at runtime; each module compiles independently and links against app modules that expose the host API.
+- **Embedded automation** — define typed workflows in Yoyo that call back into C++ services; static typing catches configuration errors before the workflow runs.
+
+## Get started
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Embed Yoyo in a C++ project and run your first script in under ten minutes.
+  </Card>
+  <Card title="Building from source" icon="hammer" href="/building">
+    Detailed build instructions, Meson options, and subproject integration.
+  </Card>
+</CardGroup>

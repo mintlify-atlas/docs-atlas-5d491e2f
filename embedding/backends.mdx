@@ -1,0 +1,235 @@
+---
+title: "Backends"
+description: "Choosing between the LLVM and YVM execution backends"
+---
+
+Yoyo provides two independent execution backends. Both compile the same Yoyo source code and expose the same `Engine` base-class API, so switching backends is a one-line change.
+
+## Comparison
+
+| | YVM | LLVM |
+|---|---|---|
+| **Execution model** | Bytecode VM (yoyo-vm subproject) | ORC JIT v2 (`llvm::orc::LLJIT`) |
+| **Extra dependencies** | libffi | LLVM (static or dynamic) |
+| **Startup overhead** | Very low | Higher (LLVM init + JIT linking) |
+| **Peak performance** | Moderate | High (native machine code) |
+| **Dynamic libraries** | `addDynamicLibrary()` via libffi | `addDynamicLibrary()` via ORC dylib |
+| **Static libraries** | Not supported | `addStaticLibrary()` |
+| **Function lookup API** | `findFunction` + `createFiber` | Automatic after `prepareForExecution` |
+| **Platform support** | Anywhere libffi runs | Wherever LLVM supports JIT |
+| **Maturity** | Primary development target | Secondary |
+
+## YVM backend
+
+The YVM backend compiles Yoyo source to a custom bytecode format executed by the **yoyo-vm** subproject. Native calls into C++ are dispatched through **libffi**, which eliminates the need for LLVM while still allowing arbitrary host functions.
+
+### Headers
+
+```cpp
+#include <yoyo/yvm/yvm_engine.h>   // YVMEngine
+#include <yoyo/yvm/app_module.h>   // YVMAppModule
+```
+
+### Creating the engine
+
+```cpp
+Yoyo::YVMEngine engine;
+```
+
+`YVMEngine` owns a `Yvm::VM vm` instance and several type-selector tables used to deduplicate struct, union, function-interface, and array types across modules.
+
+### Dynamic library loading
+
+```cpp
+void addDynamicLibrary(std::string_view path);
+```
+
+Loads a platform shared library and stores its handle in `engine.external_dlls`. Functions exported by that library become available to Yoyo native modules via `findNativeFunction`.
+
+```cpp
+engine.addDynamicLibrary("mylib.so");   // Unix
+engine.addDynamicLibrary("mylib.dll");  // Windows
+```
+
+The platform-specific loading logic lives in `src/yoyo/yvm/unix_native_module.cpp` and `src/yoyo/yvm/windows_native_module.cpp`.
+
+### Compile return value
+
+Unique to YVM: `compile()` returns `bool`. A `false` return means a compilation error occurred.
+
+```cpp
+if (!engine.compile()) {
+    std::cerr << "Compilation failed\n";
+    return 1;
+}
+```
+
+### Function lookup and fibers
+
+YVM exposes `findFunction` and `createFiber` for calling individual Yoyo functions from C++. See [Calling functions](/embedding/calling-functions).
+
+```cpp
+auto fn = engine.findFunction(mod, "myscript::main");
+Yoyo::Fiber fiber = engine.createFiber(fn.value());
+engine.execute();
+```
+
+### Full YVM example
+
+```cpp
+#include <iostream>
+#include <yoyo/yvm/yvm_engine.h>
+#include <yoyo/yvm/app_module.h>
+
+int main() {
+    Yoyo::YVMEngine engine;
+
+    auto* app = engine.addAppModule("app");
+    app->addFunction(
+        "(x: &str) -> void",
+        +[](void* s) { std::cout << Yoyo::Engine::viewString(s) << '\n'; },
+        "print"
+    );
+
+    auto* mod = engine.addModule("hello", "main: fn = app::print(&\"hi\");");
+    if (!engine.compile()) return 1;
+    engine.prepareForExecution();
+
+    auto fiber = engine.createFiber(engine.findFunction(mod, "hello::main").value());
+    engine.execute();
+}
+```
+
+---
+
+## LLVM backend
+
+The LLVM backend lowers Yoyo IR to LLVM IR and JIT-compiles it to native machine code using **ORC JIT v2** (`llvm::orc::LLJIT`). This produces faster code at the cost of a larger dependency and longer startup time.
+
+### Headers
+
+```cpp
+#include <yoyo/llvm/llvm_engine.h>   // LLVMEngine
+#include <yoyo/llvm/app_module.h>    // LLVMAppModule
+```
+
+### Creating the engine
+
+```cpp
+Yoyo::LLVMEngine engine;
+```
+
+`LLVMEngine` creates an `llvm::orc::ThreadSafeContext` and an `llvm::orc::LLJIT` instance during construction.
+
+### Library loading
+
+```cpp
+// Link a static archive into the JIT
+void addStaticLibrary(std::string_view path);
+
+// Load a shared library into the ORC dylib
+void addDynamicLibrary(std::string_view path);
+```
+
+```cpp
+engine.addStaticLibrary("libmymath.a");
+engine.addDynamicLibrary("libraylib.so");
+```
+
+### Module IR
+
+Each compiled module is an `llvm::orc::ThreadSafeModule` stored in the `LLModule::code` field. You can inspect or dump the IR before execution:
+
+```cpp
+for (auto& [name, mod] : engine.modules) {
+    reinterpret_cast<Yoyo::LLModule*>(mod.get())->dumpIR();
+}
+```
+
+### Execution model
+
+With the LLVM backend, `prepareForExecution` JIT-links all modules. Execution then runs via `engine.execute()` which drives the same `Runtime` coroutine scheduler as YVM. There is no separate `findFunction`/`createFiber` API on `LLVMEngine`.
+
+### Full LLVM example
+
+```cpp
+#include <iostream>
+#include <yoyo/llvm/llvm_engine.h>
+#include <yoyo/llvm/app_module.h>
+
+int main() {
+    Yoyo::LLVMEngine engine;
+
+    auto* app = engine.addAppModule("app");
+    app->addFunction(
+        "(x: &str) -> void",
+        +[](void* s) { std::cout << Yoyo::Engine::viewString(s) << '\n'; },
+        "print"
+    );
+
+    engine.addModule("hello", "main: fn = app::print(&\"hi\");");
+    engine.compile();
+    engine.prepareForExecution();
+    engine.execute();
+}
+```
+
+---
+
+## Build configuration (Meson)
+
+The backend is selected at build time via the `executor` Meson option.
+
+```ini
+# meson_options.txt / command line
+executor=yvm    # Only the YVM backend
+executor=llvm   # Only the LLVM backend
+executor=both   # Both backends compiled in
+```
+
+```bash
+# Configure with YVM only
+meson setup build -Dexecutor=yvm
+
+# Configure with LLVM, using static LLVM linking
+meson setup build -Dexecutor=llvm -Dllvm_static=true
+
+# Build both backends
+meson setup build -Dexecutor=both
+```
+
+### `llvm_static` option
+
+When `executor=llvm` or `executor=both`, the `llvm_static` option controls how LLVM is linked:
+
+```ini
+llvm_static=true   # Link LLVM as a static library (larger binary, fewer runtime deps)
+llvm_static=false  # Link LLVM as a shared library (default)
+```
+
+This maps directly to the `static:` parameter of Meson's `dependency('llvm', static: llvm_static)` call.
+
+### Shared library build
+
+To build Yoyo as a shared library, pass `--default-library=shared`. This activates the `YOYO_DLL` and `YOYO_SHARED` compile definitions that control `YOYO_API` dllexport/dllimport on Windows:
+
+```bash
+meson setup build --default-library=shared -Dexecutor=yvm
+```
+
+---
+
+## When to use each backend
+
+**Choose YVM when:**
+- You want minimal build dependencies (only libffi, no LLVM)
+- Startup latency matters (scripting in a game loop, editor plug-ins)
+- You need `findFunction`/`createFiber` to call individual Yoyo functions from C++
+- You are targeting a platform where LLVM ORC JIT is unavailable or unstable
+- You are evaluating Yoyo and want the fastest iteration cycle
+
+**Choose LLVM when:**
+- Maximum runtime throughput is the priority
+- You are already linking against LLVM for other purposes
+- You need `addStaticLibrary` to link in a `.a` archive
+- You are building a standalone application where startup time is not critical

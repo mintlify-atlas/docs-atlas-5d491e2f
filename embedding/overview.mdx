@@ -1,0 +1,93 @@
+---
+title: "Embedding overview"
+description: "How to embed Yoyo in a C++20 application"
+---
+
+Yoyo is a JIT-compiled, memory-safe scripting language designed to be embedded directly in C++20 applications. You create an engine, register host (C++) functions through app modules, load script source code, compile, and then run — all from a clean C++ API.
+
+<Note>
+Yoyo requires **C++20** or later. Ensure your build system passes `-std=c++20` (or `/std:c++20` on MSVC).
+</Note>
+
+## Architecture
+
+The central object is the **Engine**. It owns two maps:
+
+- `engine.modules` — all loaded modules, keyed by name (`std::unordered_map<std::string, std::unique_ptr<ModuleBase>>`)
+- `engine.sources` — raw source strings for script modules, kept for diagnostics
+
+All script execution is coordinated through a built-in **Runtime** that drives cooperative coroutines (fibers). `engine.execute()` runs the runtime until every fiber completes.
+
+```
+┌─────────────────────────────────────────────┐
+│                   Engine                    │
+│                                             │
+│  ┌─────────────────┐  ┌──────────────────┐  │
+│  │   AppModule(s)  │  │  Script Module(s)│  │
+│  │  (C++ host fns) │  │  (Yoyo source)   │  │
+│  └─────────────────┘  └──────────────────┘  │
+│                                             │
+│              Runtime  (fibers)              │
+└─────────────────────────────────────────────┘
+```
+
+## Module types
+
+### Script modules
+
+Script modules contain Yoyo source code. You pass the module name and the full source string to `engine.addModule()`. The engine parses, type-checks, and compiles the source during `engine.compile()`.
+
+### App modules
+
+App modules expose **C++ host functions, enums, and classes** to Yoyo scripts. Create one with `engine.addAppModule(name)`, then call `addFunction`, `addEnum`, or `addClass` on the returned pointer before compilation. The module name becomes the namespace that scripts use to call your functions (e.g. `app::print`).
+
+## Lifecycle
+
+<Steps>
+  <Step title="Create the engine">
+    Instantiate `YVMEngine` or `LLVMEngine`. The engine holds all compilation and runtime state.
+  </Step>
+  <Step title="Add app modules">
+    Call `engine.addAppModule(name)` and register C++ functions, enums, and classes on the returned module pointer. This must happen **before** compilation.
+  </Step>
+  <Step title="Add script modules">
+    Call `engine.addModule(name, source)` for each Yoyo source file you want to load.
+  </Step>
+  <Step title="Compile">
+    Call `engine.compile()`. This parses all sources, resolves types across modules, and generates IR.
+  </Step>
+  <Step title="Prepare for execution">
+    Call `engine.prepareForExecution()`. For the LLVM backend this JIT-links all modules. For YVM it finalises the bytecode.
+  </Step>
+  <Step title="Execute">
+    Call `engine.execute()` to run the runtime until all coroutines have completed.
+  </Step>
+</Steps>
+
+## The two backends
+
+Yoyo ships with two independent execution backends. Both implement the same `Engine` interface, so you can swap them with a single `#include` and type change.
+
+| Backend | Class | Header |
+|---------|-------|--------|
+| YVM (bytecode VM) | `Yoyo::YVMEngine` | `<yoyo/yvm/yvm_engine.h>` |
+| LLVM ORC JIT | `Yoyo::LLVMEngine` | `<yoyo/llvm/llvm_engine.h>` |
+
+See the [Backends](/embedding/backends) page for a full comparison and guidance on when to choose each.
+
+## Where to go next
+
+<CardGroup cols={2}>
+  <Card title="Engine setup" href="/embedding/engine-setup" icon="gear">
+    Create an engine, load modules, compile, and run — with full code examples for both backends.
+  </Card>
+  <Card title="App modules" href="/embedding/app-modules" icon="plug">
+    Register C++ functions, enums, and classes so Yoyo scripts can call into your host application.
+  </Card>
+  <Card title="Calling functions" href="/embedding/calling-functions" icon="terminal">
+    Look up compiled Yoyo functions by name, create fibers, and invoke them from C++.
+  </Card>
+  <Card title="Backends" href="/embedding/backends" icon="server">
+    Compare the YVM bytecode VM and the LLVM ORC JIT backend across performance, dependencies, and platform support.
+  </Card>
+</CardGroup>

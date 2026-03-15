@@ -1,97 +1,110 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Yoyo Lang"
+description: "An embeddable, JIT-compiled, memory-safe scripting language for C++20"
 ---
 
-## Setting up
+Yoyo is a statically typed scripting language designed to be embedded in C++20 applications. It compiles to native code via LLVM or its own bytecode VM, enforces memory safety through a borrow checker, and exposes a clean C++ API for host integration.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Embed Yoyo in a C++ project and run your first script in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Language Guide" icon="book" href="/language/syntax">
+    Learn Yoyo's syntax, type system, and memory model.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Embedding Guide" icon="puzzle-piece" href="/embedding/overview">
+    Integrate Yoyo into your C++20 application with the host API.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/engine">
+    Full reference for the C++ engine, modules, and runtime.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Key features
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="JIT compilation" icon="bolt">
+    Scripts compile to native code via LLVM ORC JIT or the built-in YVM bytecode virtual machine.
+  </Card>
+  <Card title="Borrow checker" icon="shield-check">
+    Compile-time memory safety through domain-based borrow checking — no dangling references or use-after-free.
+  </Card>
+  <Card title="Static typing with inference" icon="magnifying-glass">
+    Strong, static types with full inference so you rarely need to annotate locals.
+  </Card>
+  <Card title="Generics & interfaces" icon="shapes">
+    Parameterized types and interface constraints for expressive, reusable code.
+  </Card>
+  <Card title="Coroutine runtime" icon="rotate">
+    First-class fibers and a cooperative scheduler for concurrent scripting workloads.
+  </Card>
+  <Card title="C++ interop" icon="link">
+    Expose native functions, enums, and classes to scripts via the `AppModule` API.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Choose your backend
 
-## Need inspiration?
+<Tabs>
+  <Tab title="YVM (default)">
+    The built-in Yoyo VM is the default and recommended backend. It has no external LLVM dependency and supports dynamic library loading via `libffi`.
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+    ```cpp
+    #include <yoyo/yvm/yvm_engine.h>
+
+    Yoyo::YVMEngine engine;
+    engine.addModule("main", R"(
+        greet: fn (name: str) = {
+            app::print(&"Hello, ${name}!");
+        }
+    )");
+    engine.compile();
+    engine.prepareForExecution();
+    engine.execute();
+    ```
+  </Tab>
+  <Tab title="LLVM">
+    The LLVM backend produces highly optimized native code and supports static and dynamic library linking.
+
+    ```cpp
+    #include <yoyo/llvm/llvm_engine.h>
+
+    Yoyo::LLVMEngine engine;
+    engine.addModule("main", source_code);
+    engine.compile();
+    engine.prepareForExecution();
+    engine.execute();
+    ```
+  </Tab>
+</Tabs>
+
+## Language at a glance
+
+```yoyo
+// All declarations follow:  name: kind = value;
+
+// Functions
+add: fn (a: i32, b: i32) -> i32 = return a + b;
+
+// Structs with methods
+Counter: struct = {
+    value: i32,
+    increment: fn (&mut this) = this.value = this.value + 1;
+    get: fn (&this) -> i32 = return this.value;
+}
+
+// Generics and interfaces
+Stack: struct::<T> = {
+    items: [T],
+    push: fn (&mut this, item: T) = { /* ... */ }
+    pop: fn (&mut this) -> T? = { /* ... */ }
+}
+
+// Pattern matching with optionals
+main: fn = {
+    s: mut = Stack::<i32>{ /* ... */ };
+    if |top| (s.pop()) {
+        app::print(&"Got: ${top}");
+    }
+}
+```

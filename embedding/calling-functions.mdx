@@ -1,0 +1,194 @@
+---
+title: "Calling Yoyo functions from C++"
+description: "Finding and invoking Yoyo-defined functions from host code"
+---
+
+After compilation and `prepareForExecution`, you can look up any public Yoyo function by name, wrap it in a `Fiber`, and schedule it for execution.
+
+<Note>
+The function-lookup and fiber API is currently exposed by the **YVM backend** (`YVMEngine`). With the LLVM backend, `engine.execute()` runs all `main` functions automatically after `prepareForExecution`.
+</Note>
+
+## Key types
+
+### `FunctionTy`
+
+Defined in `<yoyo/yvm/yvm_engine.h>`. Describes a compiled Yoyo function:
+
+```cpp
+struct FunctionTy {
+    uint64_t*     code;        // pointer into bytecode
+    StructNativeTy* params;    // libffi struct type for the parameter block
+    NativeTy*     ret;         // libffi type for the return value
+    bool          should_sret; // true if the return value is passed via hidden pointer
+};
+```
+
+You do not construct `FunctionTy` manually — always obtain it from `findFunction`.
+
+### `Yoyo::Fiber`
+
+Defined in `<yoyo/runtime.h>`. Owns a coroutine and exposes typed access to its return value:
+
+```cpp
+struct Fiber {
+    void*     parameters; // write function arguments here before execute()
+    void*     return_val; // read the return value here after execute()
+    mco_coro* coro;
+    Runtime*  rt;
+
+    // Move the return value out as type T
+    template<typename T>
+    T get();
+
+    // Release the coroutine without consuming the return value
+    void forget();
+
+    ~Fiber(); // calls rt->release_job(coro) automatically
+};
+```
+
+The destructor always releases the coroutine, so you do not need to call `forget()` unless you want to release early without reading a return value.
+
+## Step-by-step
+
+<Steps>
+  <Step title="Look up the function">
+    Use `YVMEngine::findFunction` after `prepareForExecution`. Pass the owning `ModuleBase*` and the fully-qualified function name — which includes the module hash prefix generated during compilation.
+
+    ```cpp
+    // mod is the ModuleBase* returned by engine.addModule(...)
+    std::optional<Yoyo::FunctionTy> fn =
+        engine.findFunction(mod, "myscript::main");
+
+    if (!fn) {
+        std::cerr << "function not found\n";
+        return 1;
+    }
+    ```
+
+    <Tip>
+      The fully-qualified name is the module name followed by `::` and the function name as written in Yoyo source. For example, a module named `"source"` with a function `main` is `"source::main"`.
+    </Tip>
+  </Step>
+
+  <Step title="Create a fiber">
+    `createFiber` allocates a coroutine, registers it with the runtime's job queue, and returns a `Fiber` that holds pointers to the parameter block and return-value storage.
+
+    ```cpp
+    Yoyo::Fiber fiber = engine.createFiber(fn.value());
+    ```
+  </Step>
+
+  <Step title="Write function arguments">
+    The `fiber.parameters` pointer points to a contiguous block of memory laid out according to `FunctionTy::params`. Cast it to the expected type and write each argument.
+
+    ```cpp
+    // Function signature in Yoyo: main: fn(inp: i32)
+    *reinterpret_cast<int32_t*>(fiber.parameters) = 42;
+    ```
+
+    For functions with no parameters you can skip this step.
+  </Step>
+
+  <Step title="Execute">
+    Call `engine.execute()` to run the runtime until all scheduled fibers complete.
+
+    ```cpp
+    engine.execute();
+    ```
+
+    You can call `execute()` repeatedly — each call processes the jobs currently in the queue. To run the same function multiple times, create a new fiber before each `execute()` call.
+  </Step>
+
+  <Step title="Read the return value (optional)">
+    If the function returns a value, use `fiber.get<T>()` to move it out. `get` reads from `fiber.return_val`, releases the coroutine, and returns the value.
+
+    ```cpp
+    // Function signature: main: fn -> bool
+    bool result = fiber.get<bool>();
+    ```
+
+    `get<T>()` calls `forget()` internally, so do not use the fiber after this call.
+  </Step>
+</Steps>
+
+## Complete example
+
+This example mirrors the pattern used throughout the Yoyo test suite:
+
+```cpp
+#include <iostream>
+#include <yoyo/yvm/yvm_engine.h>
+#include <yoyo/yvm/app_module.h>
+
+void host_print(void* str) {
+    std::cout << Yoyo::Engine::viewString(str) << '\n';
+}
+
+int main() {
+    Yoyo::YVMEngine engine;
+
+    auto* app = engine.addAppModule("test");
+    app->addFunction("(x: &str) -> void", host_print, "print");
+
+    std::string source = R"(
+greet: fn(name: str) -> bool = {
+    test::print(&"Hello, ${name}!");
+    return true;
+})"; 
+
+    auto* mod = engine.addModule("demo", source);
+    if (!engine.compile()) return 1;
+    engine.prepareForExecution();
+
+    // --- Look up the function ---
+    auto fn_opt = engine.findFunction(mod, "demo::greet");
+    if (!fn_opt) { std::cerr << "not found\n"; return 1; }
+
+    // --- First call: pass "World" ---
+    {
+        Yoyo::Fiber fiber = engine.createFiber(fn_opt.value());
+        // 'name' is a str value — write a pointer-sized string handle here
+        // (simplified: in practice use the Yoyo string ABI)
+        engine.execute();
+        bool ok = fiber.get<bool>();
+        std::cout << "return value: " << ok << '\n';
+    }
+}
+```
+
+## Running the same function multiple times
+
+Each `createFiber` call produces an independent execution context. Call it in a loop to invoke the same function with different arguments:
+
+```cpp
+// Yoyo: main: fn(inp: i32)
+for (int i = 0; i < 10; ++i) {
+    Yoyo::Fiber fiber = engine.createFiber(fn_opt.value());
+    *reinterpret_cast<int32_t*>(fiber.parameters) = i;
+    engine.execute();
+}
+```
+
+This is the same pattern used in the index-operator and mutable-index-operator test cases.
+
+## Runtime internals
+
+Under the hood, `createFiber` calls `Runtime::add_job(coro)` and `engine.execute()` calls `Runtime::run()`. The runtime processes all queued fibers cooperatively; fibers that are waiting on another fiber or a timer are tracked in `Runtime::waiting` and resumed automatically.
+
+```cpp
+struct Runtime {
+    std::vector<mco_coro*> routs;          // active coroutines
+    std::vector<mco_coro*> dead_coros;     // finished, awaiting cleanup
+    std::unordered_map<mco_coro*, bool> is_externally_owned;
+    std::vector<std::pair<mco_coro*,
+        std::variant<mco_coro*, TimePoint, std::monostate>>> waiting;
+
+    void run();
+    void add_job(mco_coro*);
+    void release_job(mco_coro*);
+};
+```
+
+You rarely interact with `Runtime` directly — `Engine::execute()` and `Fiber`'s destructor cover normal usage.

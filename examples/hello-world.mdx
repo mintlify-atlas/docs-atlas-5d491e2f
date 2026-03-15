@@ -1,0 +1,145 @@
+---
+title: 'Hello World'
+description: 'Your first Yoyo script embedded in a C++ application'
+---
+
+This example walks through the minimal setup needed to embed a Yoyo script inside a C++ application using the `YVMEngine`. You will write a small Yoyo function that prints a greeting, then host it from C++ by registering a native `print` function and executing the script.
+
+## The Yoyo script
+
+Create a file called `hello.yoyo`:
+
+```yoyo hello.yoyo
+app: module = APP
+
+greet: fn (name: str) = {
+    app::print(&"Hello, ${name}!");
+}
+
+main: fn = {
+    greet("World");
+}
+```
+
+A few things to note:
+
+- `app: module = APP` declares that this script expects an *app module* named `app` to be provided by the host. The `APP` keyword is a special sentinel that tells the compiler the module comes from the embedding application.
+- String interpolation uses `${}` inside a string literal. Any expression can appear inside the braces.
+- The `&` prefix on a string literal (e.g. `&"Hello, ${name}!"`) produces a `&str` reference — a borrowed view into the string rather than an owned copy. Host functions that read strings receive this pointer.
+
+<Tip>
+  The name you pass to `addAppModule` in C++ must match the identifier you write after `module =` in the Yoyo source. Using `APP` as the sentinel value is the conventional way to mark a module slot that the host fills in.
+</Tip>
+
+## The C++ host
+
+```cpp main.cpp
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <yvm/yvm_engine.h>
+#include <yvm/app_module.h>
+
+// Native implementation of app::print.
+// Yoyo passes &str arguments as opaque void* pointers.
+// Use Engine::viewString() to obtain a std::string_view without copying.
+int32_t native_print(void* str_arg)
+{
+    std::string_view text = Yoyo::Engine::viewString(str_arg);
+    printf("%.*s\n", static_cast<int>(text.size()), text.data());
+    return 0;
+}
+
+int main()
+{
+    // 1. Read the Yoyo source from disk.
+    std::ifstream ifs("hello.yoyo");
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    std::string source = oss.str();
+
+    // 2. Create the engine — one engine manages the whole runtime.
+    Yoyo::YVMEngine engine;
+
+    // 3. Create the app module and register native functions.
+    //    The string passed to addAppModule must match the module name in the script.
+    Yoyo::YVMAppModule* app = engine.addAppModule("app");
+
+    //    Signature syntax mirrors Yoyo type notation:
+    //      "(x: &str) -> i32"  means one &str parameter, returns i32.
+    app->addFunction("(x: &str) -> i32", native_print, "print");
+
+    // 4. Register the Yoyo source module.
+    engine.addModule("hello.yoyo", source);
+
+    // 5. Compile all registered modules.
+    if (!engine.compile())
+        return 1;
+
+    // 6. Link and prepare JIT code for execution.
+    engine.prepareForExecution();
+
+    // 7. Run — this drives the scheduler until all fibers finish.
+    engine.execute();
+
+    return 0;
+}
+```
+
+## What each step does
+
+<Steps>
+  <Step title="Create YVMEngine">
+    `YVMEngine` is the central runtime object. It owns the JIT compiler, the garbage collector, and the fiber scheduler. Create exactly one per application.
+  </Step>
+
+  <Step title="Add an app module">
+    `addAppModule("app")` creates a native module named `app`. The Yoyo source file declares `app: module = APP`, which tells the compiler to expect this module from the host. You can register multiple app modules with different names.
+  </Step>
+
+  <Step title="Register native functions">
+    `addFunction` takes three arguments:
+    - A **signature string** written in Yoyo type syntax describing the parameters and return type.
+    - A **function pointer** to the C or C++ implementation.
+    - The **name** as Yoyo code will call it.
+
+    The template deduces the C++ types from the function pointer and validates them against the signature string at registration time.
+  </Step>
+
+  <Step title="Add the Yoyo module">
+    `addModule` registers a named Yoyo source string. The first argument becomes the module's identifier inside the engine; use it later with `findFunction` if you need to invoke a specific function by name.
+  </Step>
+
+  <Step title="Compile and execute">
+    `compile()` runs the type-checker and JIT-compiles all modules. `prepareForExecution()` links everything together. `execute()` runs the scheduler — it drives all queued fibers to completion, including the implicit `main` fiber.
+  </Step>
+</Steps>
+
+## Reading `&str` arguments in C++
+
+<Note>
+  Yoyo `str` and `&str` values are represented internally as a `{ char* text; uint64_t size; uint64_t capacity; }` struct. **Do not cast the `void*` to `char*` directly.** Always use `Yoyo::Engine::viewString()` to get a `std::string_view` that correctly reflects the length.
+</Note>
+
+```cpp
+// Correct
+int32_t native_print(void* arg)
+{
+    std::string_view sv = Yoyo::Engine::viewString(arg);
+    printf("%.*s\n", (int)sv.size(), sv.data());
+    return 0;
+}
+
+// Wrong — treats the struct as a null-terminated C string
+int32_t bad_print(void* arg)
+{
+    printf("%s\n", (char*)arg); // reads garbage beyond the text field
+    return 0;
+}
+```
+
+## Expected output
+
+```
+Hello, World!
+```

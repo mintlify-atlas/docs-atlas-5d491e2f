@@ -1,0 +1,167 @@
+---
+title: "Engine"
+description: "The base engine class for the Yoyo runtime"
+---
+
+`Yoyo::Engine` is the abstract base class shared by both backends. You never instantiate it directly — use [LLVMEngine](/api/llvm-engine) or [YVMEngine](/api/yvm-engine) instead.
+
+```cpp
+#include <yoyo/engine.h>
+```
+
+<Note>
+`Engine` is an abstract class. The `createGlobalConstant` method is pure virtual. Construct either `Yoyo::LLVMEngine` or `Yoyo::YVMEngine`.
+</Note>
+
+## Class definition
+
+```cpp
+namespace Yoyo {
+    class Engine {
+    protected:
+        Runtime rt;
+    public:
+        Engine();
+        virtual ~Engine() = default;
+        Engine(Engine&&) noexcept = default;
+
+        virtual void* createGlobalConstant(
+            const Type& type,
+            const std::vector<Constant>& args,
+            IRGenerator*
+        ) = 0;
+
+        std::unordered_map<std::string, std::unique_ptr<ModuleBase>> modules;
+        std::unordered_map<std::string,
+            std::pair<std::string, std::vector<std::unique_ptr<Statement>>>> sources;
+
+        static std::string_view viewString(void* str);
+        void execute();
+        void sleep(uint64_t milliseconds);
+        template<class Rep, class Period>
+        void sleep(const std::chrono::duration<Rep, Period>& sleep_duration);
+    };
+}
+```
+
+## Protected members
+
+<ResponseField name="rt" type="Runtime">
+  The coroutine scheduler that backs `execute()` and `sleep()`. Managed automatically — you interact with it through the public methods rather than directly.
+</ResponseField>
+
+## Public data members
+
+<ResponseField name="modules" type="std::unordered_map<std::string, std::unique_ptr<ModuleBase>>">
+  All registered modules keyed by name. Both app modules (host C++ code) and script modules (Yoyo source) are stored here after being added via `addModule` or `addAppModule`.
+</ResponseField>
+
+<ResponseField name="sources" type="std::unordered_map<std::string, std::pair<std::string, std::vector<std::unique_ptr<Statement>>>>">
+  Raw source strings and parsed ASTs for every Yoyo script module. Populated by `addModule`. The inner `pair` holds the source string and the statement list produced by the parser.
+</ResponseField>
+
+## Constructors
+
+### `Engine()`
+
+Default constructor. Initialises the internal `Runtime`.
+
+### `Engine(Engine&&) noexcept`
+
+Move constructor. Transfers ownership of all modules, sources, and the runtime.
+
+### `virtual ~Engine()`
+
+Virtual destructor. Concrete engine subclasses clean up backend-specific resources.
+
+## Methods
+
+### `execute`
+
+```cpp
+void execute();
+```
+
+Runs the internal `Runtime` until all scheduled coroutines complete. Call this after `prepareForExecution()`.
+
+```cpp
+engine.prepareForExecution();
+engine.execute(); // blocks until all fibers finish
+```
+
+### `sleep`
+
+```cpp
+void sleep(uint64_t milliseconds);
+
+template<class Rep, class Period>
+void sleep(const std::chrono::duration<Rep, Period>& sleep_duration);
+```
+
+Pauses the **currently running** coroutine for the given duration. Other fibers continue executing while this one waits. The `std::chrono` overload converts to milliseconds internally.
+
+<ParamField body="milliseconds" type="uint64_t">
+  Number of milliseconds to pause.
+</ParamField>
+
+<ParamField body="sleep_duration" type="std::chrono::duration<Rep, Period>">
+  Any `std::chrono` duration. Converted to milliseconds via `duration_cast`.
+</ParamField>
+
+```cpp
+engine.sleep(100);                              // 100 ms
+engine.sleep(std::chrono::seconds(1));          // 1 s
+engine.sleep(std::chrono::milliseconds(250));   // 250 ms
+```
+
+<Warning>
+  `sleep` must be called from within a running coroutine (i.e., inside a function called from Yoyo or from a fiber entry point). Calling it from the main thread outside of `execute()` is undefined behaviour.
+</Warning>
+
+### `viewString` (static)
+
+```cpp
+static std::string_view viewString(void* str);
+```
+
+Converts a Yoyo `str` value — received as a `void*` in a C++ callback — to a `std::string_view`.
+
+<ParamField body="str" type="void*">
+  A pointer to a live Yoyo string object. Must not be `nullptr`.
+</ParamField>
+
+<ResponseField name="return" type="std::string_view">
+  A view into the string's internal buffer. Valid for the lifetime of the Yoyo string.
+</ResponseField>
+
+```cpp
+int32_t my_print(void* str_ptr) {
+    std::string_view sv = Yoyo::Engine::viewString(str_ptr);
+    std::cout << sv << '\n';
+    return 0;
+}
+// Register: app->addFunction("(x: &str) -> i32", my_print, "print");
+```
+
+<Warning>
+  The returned `std::string_view` is **not** null-terminated and must not outlive the Yoyo string it points into. Copy to a `std::string` if you need to store the value.
+</Warning>
+
+### `createGlobalConstant` (pure virtual)
+
+```cpp
+virtual void* createGlobalConstant(
+    const Type& type,
+    const std::vector<Constant>& args,
+    IRGenerator*
+) = 0;
+```
+
+Internal method overridden by each backend to materialise a compile-time constant. Not intended for direct use from host code.
+
+## See also
+
+- [LLVMEngine](/api/llvm-engine) — LLVM ORC JIT backend
+- [YVMEngine](/api/yvm-engine) — built-in bytecode VM backend
+- [Runtime](/api/runtime) — the coroutine scheduler
+- [Fiber](/api/fiber) — handle to a running coroutine

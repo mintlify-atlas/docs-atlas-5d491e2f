@@ -1,0 +1,258 @@
+---
+title: 'Structs, enums, and unions'
+description: 'User-defined types in Yoyo'
+---
+
+Yoyo provides three kinds of user-defined type: structs (product types), enums (sum types with integer variants), and unions (tagged unions with typed fields).
+
+## Structs
+
+A struct is declared with the `struct` keyword:
+
+```yoyo
+Vector2: struct = {
+    x: u32,
+    y: u32
+}
+```
+
+Fields are listed inside the body as `name: Type` separated by commas.
+
+### Object literals
+
+Create a struct value with an object literal using `.field = value` syntax:
+
+```yoyo
+v: Vector2 = Vector2{ .x = 10, .y = 20 };
+
+// Shorthand when a local variable has the same name as the field:
+new: fn(x: T, y: T) -> Vec2::<T> = return Vec2::<T>{ .x, .y };
+```
+
+### Methods inside structs
+
+Functions declared inside a struct body are methods:
+
+```yoyo
+// From tic_tac_toe.yoyo:
+Game: struct = {
+    data: [Player; 9],
+    player: Player,
+
+    render: fn (&this) = {
+        // read access via this
+        row1 := " ${player_text(&this.data, 0)} ";
+        row1.test::print();
+    }
+
+    play: fn (&mut this) = {
+        // write access via this
+        *this.data[idx] = this.player;
+        this.player = this.player.cycle();
+    }
+
+    new: fn -> Game = {
+        return Game{
+            .data = [
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None
+            ],
+            .player = Player::X
+        };
+    }
+}
+```
+
+Static methods (those without a `this` parameter) are called with `::` scope syntax:
+
+```yoyo
+game: mut = Game::new();
+```
+
+### Ownership annotation
+
+By default a struct is an owning type. You can mark a struct as non-owning (a reference view type) with `:&`:
+
+```yoyo
+// Non-owning struct (reference semantics):
+LinkedListIterator: struct:& = {
+    // fields are references into the underlying data
+}
+```
+
+This corresponds to the `Ownership` enum in the compiler: `Owning`, `NonOwning`, or `NonOwningMut`.
+
+### Implementing interfaces inside a struct
+
+Use `impl InterfaceName { ... }` inside the struct body:
+
+```yoyo
+// From linked_list.yoyo:
+LinkedListIterator: struct:&::<T> impl core::Iterator::<&T> = {
+    curr: (^Node::<T>)?,
+    impl core::Iterator::<&T>
+    {
+        next: fn (&mut this) -> (&T)? = {
+            if |node| (this.curr) {
+                this.curr = node.next;
+                return &node.data;
+            }
+            else return null;
+        }
+    }
+}
+```
+
+## Enums
+
+An enum declares a set of named integer variants:
+
+```yoyo
+// From tic_tac_toe.yoyo:
+Player: enum = { X, O, None }
+```
+
+Variants are accessed with `::` scope syntax:
+
+```yoyo
+current: Player = Player::X;
+if (current == Player::X) { /* ... */ }
+```
+
+Enums can contain methods, just like structs:
+
+```yoyo
+Player: enum = { X, O, None }
+
+cycle: fn (p: Player) -> Player = {
+    if (p == Player::X) return Player::O;
+    else if (p == Player::O) return Player::X;
+    return p;
+}
+```
+
+And called via UFCS:
+
+```yoyo
+this.player = this.player.cycle();
+```
+
+### Enum arrays
+
+Enums are commonly used as array indices:
+
+```yoyo
+ColorType: enum = { Red, Green, Blue }
+ColorValue: struct = {
+    red_val: i32,
+    green_val: i32,
+    blue_val: i32
+}
+operator: [](obj: &ColorValue, arg: ColorType) -> &i32 = return &obj.red_val;
+
+main: fn(inp: i32) = {
+    a: mut = ColorValue{ .red_val = inp, .green_val = 100, .blue_val = 50 };
+    test::assert(a[ColorType::Red] == inp, &"a[inp] == inp");
+}
+```
+
+## Unions (tagged unions)
+
+A union is a tagged union where each field has a distinct type. The active variant is tracked at runtime:
+
+```yoyo
+// From ir_gen_test.cpp:
+Color: union = {
+    ColorRGB: struct = { r: u8, g: u8, b: u8, a: u8 }
+
+    RGB: ColorRGB,
+    Hex: u32,
+
+    to_str: fn(&this) -> str = {
+        if |rgb| ((*this) as RGB) return "rgb: ${rgb.r}, ${rgb.g}, ${rgb.b}, ${rgb.a}";
+        else if |hex| ((*this) as Hex) return "hex: ${hex}";
+        else return "Undefined";
+    }
+}
+```
+
+Construct a union variant with the variant constructor syntax:
+
+```yoyo
+c1 := Color::RGB(Color::ColorRGB{ .r = 10, .g = 20, .b = 22, .a = 40 });
+c2 := Color::Hex(12456);
+```
+
+Match on the active variant using `if |name| (expr as Variant)` conditional extraction:
+
+```yoyo
+if |rgb| ((*this) as RGB) {
+    // rgb is the ColorRGB value
+}
+```
+
+Unions can nest struct definitions, methods, and operator overloads just like structs.
+
+## Type aliases
+
+Create an alias for any type with the `type` keyword:
+
+```yoyo
+Index: type = u64;
+Bytes: type = [u8];
+```
+
+Generic aliases:
+
+```yoyo
+Pair: type::<A, B> = (A, B);
+```
+
+Aliases are transparent — `Index` and `u64` are identical to the type system.
+
+## Nested types
+
+Types can be declared inside other types:
+
+```yoyo
+Module1: struct = {
+    Type: struct = {
+        to_str: fn(&this) -> str = return "Module 1 type";
+    }
+}
+
+main: fn = {
+    using Module1::Type;
+    val := Type{};
+    val.to_str().test::print();
+}
+```
+
+This enables a module-like namespacing pattern.
+
+## Generic structs
+
+Structs can be parameterized over types:
+
+```yoyo
+// From linked_list.yoyo:
+Node: struct::<T> = {
+    data: T,
+    next: (^Node::<T>)?    // self-referential via GC pointer
+}
+
+LinkedList: struct::<T> = {
+    first: (^Node::<T>)?,
+    new: fn -> This = return This{ .first = null };
+    append: fn (&mut this, value: T) = { /* ... */ }
+}
+```
+
+Instantiate with `::<Type>`:
+
+```yoyo
+a: mut = LinkedList::<str>::new();
+```
+
+See [Generics](/language/generics) for full details.

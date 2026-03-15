@@ -1,0 +1,261 @@
+---
+title: 'Syntax overview'
+description: 'The fundamental syntax rules of Yoyo'
+---
+
+Yoyo's syntax is heavily inspired by [cpp2/cppfront](https://github.com/hsutter/cppfront). The central idea is a single, uniform declaration form for every named entity in the language.
+
+## The universal declaration form
+
+Every declaration in Yoyo follows one pattern:
+
+```yoyo
+name: kind = value;
+```
+
+- `name` — the identifier being declared
+- `kind` — the type, keyword, or category (e.g. `i32`, `fn`, `struct`, `enum`)
+- `value` — the initialiser or body
+
+This form is used for variables, functions, structs, enums, interfaces, modules, and more. The consistency means there is no separate syntax to learn for each kind of declaration.
+
+## Variable declarations
+
+<CodeGroup>
+
+```yoyo Explicit type
+x: i32 = 5;
+```
+
+```yoyo Mutable with explicit type
+x: mut i32 = 5;
+```
+
+```yoyo Mutable with inferred type
+x: mut = 5;
+```
+
+```yoyo Immutable with inferred type (short form)
+x := 5;
+```
+
+</CodeGroup>
+
+<Note>
+The `kind` may be omitted when the type can be inferred from the initialiser. For mutable variables you can write `x: mut = value;` or `x := value;` (which is always immutable).
+</Note>
+
+Variables declared without `mut` are immutable after initialisation. Attempting to reassign them is a compile-time error.
+
+## Mutability
+
+| Form | Meaning |
+|------|---------|
+| `x: i32 = 5;` | Immutable, explicit type |
+| `x: mut i32 = 5;` | Mutable, explicit type |
+| `x: mut = 5;` | Mutable, type inferred |
+| `x := 5;` | Immutable, type inferred |
+
+## Statement termination
+
+All statements end with a semicolon `;`. This applies to variable declarations, expression statements, return statements, and top-level declarations.
+
+## Functions — implicit single-statement bodies
+
+When a function body contains exactly one statement, the curly braces may be omitted:
+
+```yoyo
+add: fn (a: i32, b: i32) -> i32 = return a + b;
+```
+
+With a block body:
+
+```yoyo
+add: fn (a: i32, b: i32) -> i32 = {
+    return a + b;
+}
+```
+
+Both forms are identical in semantics.
+
+## Comments
+
+```yoyo
+// This is a line comment
+
+/* This is a
+   block comment */
+
+/* Block comments /* can be nested */ like this */
+```
+
+Block comments are nestable — `/* ... /* inner */ ... */` is valid and the outer comment is only closed by the matching `*/`.
+
+## String interpolation
+
+Strings support inline expression interpolation with `${expr}`:
+
+```yoyo
+name: str = "Alice";
+greeting := "Hello, ${name}!";
+
+// Arbitrary expressions work too
+result := "The answer is ${40 + 2}";
+
+// From tic_tac_toe.yoyo:
+row1 := " ${player_text(&this.data, 0)} | ${player_text(&this.data, 1)} | ${player_text(&this.data, 2)} ";
+```
+
+The expression inside `${ }` can be any valid Yoyo expression, including function calls, arithmetic, and field access.
+
+## Identifiers and keywords
+
+Identifiers start with a letter or underscore followed by any combination of letters, digits, and underscores.
+
+The following words are reserved keywords:
+
+<AccordionGroup>
+  <Accordion title="Control flow">
+    `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `return`
+  </Accordion>
+  <Accordion title="Declarations">
+    `fn`, `struct`, `class`, `enum`, `enum_flag`, `union`, `interface`, `scheme`, `alias`, `const`, `macro`, `module`, `mod`
+  </Accordion>
+  <Accordion title="Types and literals">
+    `mut`, `this`, `null`, `true`, `false`, `as`, `gcnew`, `spawn`, `try`, `view`
+  </Accordion>
+  <Accordion title="Organization">
+    `impl`, `using`, `pub`, `static`, `operator`, `with`, `inout`, `called`
+  </Accordion>
+</AccordionGroup>
+
+## Expressions
+
+Expression syntax and precedence follow the same rules as C++. All standard operators are available:
+
+| Category | Operators |
+|----------|-----------|
+| Arithmetic | `+`, `-`, `*`, `/`, `%` |
+| Comparison | `==`, `!=`, `<`, `>`, `<=`, `>=`, `<=>` |
+| Logical | `&&`, `\|\|`, `!` |
+| Bitwise | `&`, `\|`, `^`, `<<`, `>>` |
+| Assignment | `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `\|=` |
+| Cast | `as` |
+| Range | `..`, `..=` |
+
+## Block expressions
+
+Blocks `{ ... }` are expressions in Yoyo. A block evaluates to its final expression (without a trailing semicolon):
+
+```yoyo
+result: mut = if (true) {
+    val := 10;
+    val          // the block yields `val`
+} else {
+    20
+};
+```
+
+## If expressions
+
+`if` is an expression and can appear anywhere a value is expected:
+
+```yoyo
+value := if (condition) { "yes" } else { "no" };
+```
+
+## Conditional extraction (`if |name|`)
+
+The `if |name| (expr)` form unwraps an optional or result type, binding the inner value to `name` for the duration of the `then` branch:
+
+```yoyo
+// From tic_tac_toe.yoyo:
+if |winner| (game.check_winner()) {
+    if (winner != Player::None) {
+        "${winner} won".test::print();
+        break;
+    }
+}
+
+// From linked_list.yoyo:
+if |val| (this.first) {
+    // val is the unwrapped Node
+} else {
+    this.first = gcnew Node::<T>{ .data = value, .next = null };
+}
+```
+
+Capture mode can be specified:
+- `if |name|` — own/move the value
+- `if |&name|` — borrow the value immutably
+- `if |&mut name|` — borrow the value mutably
+
+## The `with` statement
+
+The `with` statement is a variant of conditional extraction used at statement level:
+
+```yoyo
+with |value| (some_optional) {
+    // use value here
+}
+```
+
+## For loops
+
+```yoyo
+for (item in collection) {
+    // ...
+}
+
+// Destructuring tuple elements:
+for (lol in a.iter().chain(b.iter()).enumerate()) {
+    app::func(&"${lol.0}: ${*lol.1}");
+}
+```
+
+## While loops
+
+```yoyo
+while (condition) {
+    // ...
+}
+```
+
+## Real-world example
+
+The following is taken directly from `tic_tac_toe.yoyo`:
+
+```yoyo
+Player: enum = { X, O, None }
+
+Game: struct = {
+    data: [Player; 9],
+    player: Player,
+
+    new: fn -> Game = {
+        return Game{
+            .data = [
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None,
+                Player::None, Player::None, Player::None
+            ],
+            .player = Player::X
+        };
+    }
+}
+
+main: fn = {
+    game: mut = Game::new();
+    game.render();
+    while (true) {
+        game.play();
+        game.render();
+        if |winner| (game.check_winner()) {
+            if (winner != Player::None) {
+                "${winner} won".test::print();
+                break;
+            }
+        }
+    }
+}
+```

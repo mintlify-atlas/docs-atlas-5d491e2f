@@ -1,0 +1,197 @@
+---
+title: 'Interfaces'
+description: 'Defining and implementing interfaces for polymorphism'
+---
+
+Interfaces define a contract — a set of methods that a type must provide. Any struct can implement any interface by supplying the required methods inside an `impl` block.
+
+## Declaring an interface
+
+```yoyo
+Interface: interface = {
+    method: fn (&this) -> i32
+}
+```
+
+Interface methods declare a signature but no body. The body is supplied by each implementing type.
+
+## Implementing an interface
+
+Implementations live inside the struct body in an `impl InterfaceName { ... }` block:
+
+```yoyo
+// From ir_gen_test.cpp:
+Generic1: struct::<T> = {
+    impl Interface {
+        // all methods of Interface are provided here
+    }
+    impl InterfaceWrapper::<T>::Interface {
+        // methods for the generic nested interface
+    }
+    new: fn -> Generic1::<T> = return;
+}
+```
+
+Alternatively, for a struct that declares the interface at the type level:
+
+```yoyo
+LinkedListIterator: struct:&::<T> impl core::Iterator::<&T> = {
+    curr: (^Node::<T>)?,
+    impl core::Iterator::<&T>
+    {
+        next: fn (&mut this) -> (&T)? = {
+            if |node| (this.curr) {
+                this.curr = node.next;
+                return &node.data;
+            }
+            else return null;
+        }
+    }
+}
+```
+
+Here the `impl core::Iterator::<&T>` after the struct name is a declaration that this struct implements the interface, and the `impl` block inside the body provides the method implementations.
+
+## Generic interfaces
+
+Interfaces can be parameterized just like structs:
+
+```yoyo
+// core::Iterator is a built-in generic interface:
+core::Iterator: interface::<T> = {
+    next: fn (&mut this) -> T?
+}
+```
+
+Instantiate a generic interface by supplying the type argument:
+
+```yoyo
+func: fn::<T: impl core::Iterator::<str>>(iter: T) = { /* ... */ }
+```
+
+## Interface constraints in generics
+
+The `T: impl InterfaceName` syntax constrains a type parameter to types that implement the interface:
+
+```yoyo
+// From ir_gen_test.cpp:
+takes_intf: fn::<T: impl Interface>(arg: T) = return;
+
+// Multiple constraints:
+takes_generic_intf: fn::<O, T: impl InterfaceWrapper::<O>::Interface>(arg: T) -> O = return;
+```
+
+From `linked_list.yoyo`, iterator combinators constrain both type parameters:
+
+```yoyo
+chain: fn::<A: impl core::Iterator::<O>, B: impl core::Iterator::<O>, O>
+    (first: A, snd: B) -> ChainIter::<A, B, O>
+    = return ChainIter::<A, B, O>{.first_iter = first, .second_iter = snd};
+```
+
+## `impl for` — external implementation blocks
+
+A type can provide an implementation for an interface from outside the type's own declaration using `impl::<...> for <Type>` blocks inside an interface declaration:
+
+```yoyo
+// From ir_gen_test.cpp:
+Interface: interface = {
+    // Provide an impl of Interface for Generic2::<T, f32> externally:
+    impl::<T> for Generic2::<T, f32> {
+        // method implementations
+    }
+}
+```
+
+This allows a library to provide blanket implementations for types it does not own.
+
+## Calling interface methods
+
+Interface methods are called with ordinary method syntax when the type is known:
+
+```yoyo
+obj1 := Generic1::new();
+obj1.some_method();
+```
+
+When multiple interface implementations are in scope and disambiguation is needed, use the qualified UFCS form:
+
+```yoyo
+// Explicitly dispatch to core::Iterator::<O>'s next method:
+this.actual_iter.core::Iterator::<O>::next()
+```
+
+## The `using` statement
+
+The `using` statement brings interface methods or type names into the current scope:
+
+<Tabs>
+  <Tab title="Single">
+    ```yoyo
+    // From ir_gen_test.cpp:
+    using test::print;
+
+    main: fn = {
+        print(&"hello");  // no need to write test::print
+    }
+    ```
+  </Tab>
+  <Tab title="Multiple">
+    ```yoyo
+    using Module2::{
+        TypeWrapper::{ Type, Type2 }
+    };
+    // Type and Type2 are now in scope
+    ```
+  </Tab>
+  <Tab title="Wildcard">
+    ```yoyo
+    using Module3::*;
+    // All top-level entities from Module3 are in scope
+    ```
+  </Tab>
+</Tabs>
+
+`using` can appear at the top level or inside a block. When used inside a block, it applies only within that block's scope.
+
+## Example: implementing `core::Iterator`
+
+The full iterator chain from `linked_list.yoyo`:
+
+```yoyo
+LinkedListIterator: struct:&::<T> impl core::Iterator::<&T> = {
+    curr: (^Node::<T>)?,
+    impl core::Iterator::<&T>
+    {
+        next: fn (&mut this) -> (&T)? = {
+            if |node| (this.curr) {
+                this.curr = node.next;
+                return &node.data;
+            }
+            else return null;
+        }
+    }
+}
+
+EnumerateIter: struct:&::<T, O> impl core::Iterator::<(u64, O)> = {
+    actual_iter: T,
+    idx: u64,
+    impl core::Iterator::<(u64, O)> {
+        next: fn (&mut this) -> (u64, O)? = {
+            if |nxt| (this.actual_iter.core::Iterator::<O>::next()) {
+                this.idx = this.idx + 1;
+                return (this.idx, nxt);
+            }
+            else return null;
+        }
+    }
+}
+```
+
+Usage:
+
+```yoyo
+for (lol in a.iter().chain(b.iter()).enumerate()) {
+    app::func(&"${lol.0}: ${*lol.1}");
+}
+```
